@@ -4,6 +4,9 @@
     <SolidColorBrush x:Key="Bg" Color="#0D0E11" />
     <SolidColorBrush x:Key="Card" Color="#15171C" />
     <SolidColorBrush x:Key="Card2" Color="#1B1E24" />
+    <!-- Card2 with no strength. A fade starts from this, not from "Transparent", which is transparent WHITE: fading
+         from it passes through a pale gray, the flash seen on hover. -->
+    <SolidColorBrush x:Key="Clear" Color="#001B1E24" />
     <SolidColorBrush x:Key="Deep" Color="#121418" />
     <SolidColorBrush x:Key="Line" Color="#262A32" />
     <SolidColorBrush x:Key="LineHot" Color="#3A3F4A" />
@@ -79,7 +82,7 @@
 
     <!-- One video of a playlist: the whole line is the control; a tick and full strength mean it is taken. -->
     <Style Selector="Button.entry">
-      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="Background" Value="{StaticResource Clear}" />
       <Setter Property="Foreground" Value="{StaticResource Dim}" />
       <Setter Property="HorizontalAlignment" Value="Stretch" />
       <Setter Property="Cursor" Value="Hand" />
@@ -165,7 +168,7 @@
     <!-- Plain words that act: the app's everyday control. -->
     <Style Selector="Button.link">
       <Setter Property="Foreground" Value="{StaticResource Muted}" />
-      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="Background" Value="{StaticResource Clear}" />
       <Setter Property="Padding" Value="8,6" />
       <Setter Property="FontSize" Value="14" />
       <Setter Property="Cursor" Value="Hand" />
@@ -196,7 +199,7 @@
     <Style Selector="Button.cap">
       <Setter Property="Width" Value="46" />
       <Setter Property="Height" Value="36" />
-      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="Background" Value="{StaticResource Clear}" />
       <Setter Property="Transitions"><Transitions><BrushTransition Property="Background" Duration="0:0:0.12" /></Transitions></Setter>
       <Setter Property="Template">
         <ControlTemplate>
@@ -208,26 +211,42 @@
 
     <!-- A download's round marks: Pause or Resume, and Cancel. Quiet gray at rest; under the pointer the circle fills
          softly and the mark brightens. Resume is the thing to do next, so it takes the app's color. -->
+    <!-- A round symbol. Under the pointer a soft disc blooms out from its middle and the mark brightens; pressed, it
+         gives a little. The cross also makes a quarter turn, so taking something away feels like a small, sure motion. -->
     <Style Selector="Button.icon">
-      <Setter Property="Width" Value="34" /><Setter Property="Height" Value="34" /><Setter Property="CornerRadius" Value="17" />
-      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="Width" Value="34" /><Setter Property="Height" Value="34" />
+      <Setter Property="Background" Value="{StaticResource Clear}" />
       <Setter Property="Cursor" Value="Hand" />
       <Setter Property="RenderTransform" Value="none" />
-      <Setter Property="Transitions">
-        <Transitions>
-          <BrushTransition Property="Background" Duration="0:0:0.15" />
-          <TransformOperationsTransition Property="RenderTransform" Duration="0:0:0.1" />
-        </Transitions>
-      </Setter>
+      <Setter Property="Transitions"><Transitions><TransformOperationsTransition Property="RenderTransform" Duration="0:0:0.12" Easing="CubicEaseOut" /></Transitions></Setter>
       <Setter Property="Template">
         <ControlTemplate>
-          <Border Background="{TemplateBinding Background}" CornerRadius="{TemplateBinding CornerRadius}"><ContentPresenter Content="{TemplateBinding Content}" HorizontalAlignment="Center" VerticalAlignment="Center" /></Border>
+          <Panel Background="{TemplateBinding Background}">
+            <Border Name="Halo" CornerRadius="17" />
+            <ContentPresenter Name="P" Content="{TemplateBinding Content}" HorizontalAlignment="Center" VerticalAlignment="Center" />
+          </Panel>
         </ControlTemplate>
       </Setter>
     </Style>
-    <Style Selector="Button.icon:pointerover"><Setter Property="Background" Value="{StaticResource Card2}" /></Style>
-    <Style Selector="Button.icon:focus-visible"><Setter Property="Background" Value="{StaticResource Card2}" /></Style>
-    <Style Selector="Button.icon:pressed"><Setter Property="RenderTransform" Value="scale(0.92)" /></Style>
+    <!-- The disc's color fades in from a fully clear version of itself (no opacity: a small fading layer draws as a
+         rounded square in the processor renderer, filmed), while it grows from the middle. -->
+    <Style Selector="Button.icon /template/ Border#Halo">
+      <Setter Property="Background" Value="#00252932" />
+      <Setter Property="RenderTransform" Value="scale(0.4)" />
+      <Setter Property="Transitions">
+        <Transitions>
+          <BrushTransition Property="Background" Duration="0:0:0.16" Easing="CubicEaseOut" />
+          <TransformOperationsTransition Property="RenderTransform" Duration="0:0:0.22" Easing="CubicEaseOut" />
+        </Transitions>
+      </Setter>
+    </Style>
+    <Style Selector="Button.icon:pointerover /template/ Border#Halo, Button.icon:focus-visible /template/ Border#Halo"><Setter Property="Background" Value="#252932" /><Setter Property="RenderTransform" Value="none" /></Style>
+    <Style Selector="Button.icon:pressed"><Setter Property="RenderTransform" Value="scale(0.9)" /></Style>
+    <Style Selector="Button.icon.x /template/ ContentPresenter#P">
+      <Setter Property="RenderTransform" Value="none" />
+      <Setter Property="Transitions"><Transitions><TransformOperationsTransition Property="RenderTransform" Duration="0:0:0.28" Easing="CubicEaseOut" /></Transitions></Setter>
+    </Style>
+    <Style Selector="Button.icon.x:pointerover /template/ ContentPresenter#P"><Setter Property="RenderTransform" Value="rotate(90deg)" /></Style>
     <Style Selector="Button.icon Path">
       <Setter Property="Width" Value="14" /><Setter Property="Height" Value="14" />
       <Setter Property="Stroke" Value="{StaticResource Muted}" />
@@ -361,6 +380,8 @@
     <Style Selector="Window.still Border.sheet"><Setter Property="Transitions"><Transitions /></Setter></Style>
     <Style Selector="Window.still Path.gear"><Setter Property="Transitions"><Transitions /></Setter></Style>
     <Style Selector="Window.still Button.icon Path"><Setter Property="Transitions"><Transitions /></Setter></Style>
+    <Style Selector="Window.still Button.icon /template/ Border#Halo"><Setter Property="Transitions"><Transitions /></Setter></Style>
+    <Style Selector="Window.still Button.icon.x /template/ ContentPresenter#P"><Setter Property="Transitions"><Transitions /></Setter></Style>
     <Style Selector="Window.still ToggleButton.sw /template/ Border"><Setter Property="Transitions"><Transitions /></Setter></Style>
   </Application.Styles>
 </Application>

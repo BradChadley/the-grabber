@@ -1,3 +1,5 @@
+using Avalonia.Media;
+using Avalonia.VisualTree;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
@@ -504,6 +506,33 @@ internal static class Demo
         window.Close();
     }
 
+    /// <summary>
+    /// Films a hover on a finished row's cross, frame by frame, without touching the real mouse: the cross is put in its
+    /// pointer-over state and drawn every 16 ms into GRAB_SHOT's folder (hover-00.png and on), then let go of the same way.
+    /// </summary>
+    private static async void Hover(MainWindow window)
+    {
+        await Task.Delay(900);
+        var cross = window.GetVisualDescendants().OfType<Button>().Where(b => b.Classes.Contains("x")).ElementAt(2);
+        var pseudo = (Avalonia.Controls.IPseudoClasses)cross.Classes;
+        string dir = Path.GetDirectoryName(Shot ?? "")!;
+        async Task Film(string name, int count)
+        {
+            for (int i = 0; i < count; i++)
+            {
+                // The whole window, so the cross is seen over the real row behind it; cut to the cross afterward.
+                using var picture = new RenderTargetBitmap(new PixelSize((int)window.ClientSize.Width, (int)window.ClientSize.Height), new Vector(96, 96));
+                picture.Render(window);
+                picture.Save(Path.Combine(dir, $"{name}-{i:00}.png"), PngBitmapEncoderOptions.Default);
+                await Task.Delay(16);
+            }
+        }
+        if (cross.TranslatePoint(new Point(0, 0), window) is { } at) File.WriteAllText(Path.Combine(dir, "at.txt"), $"{(int)at.X} {(int)at.Y}");
+        pseudo.Set(":pointerover", true); await Film("hover", 24);
+        pseudo.Set(":pointerover", false); await Film("leave", 24);
+        window.Close();
+    }
+
     public static void Run(MainWindow window, MainViewModel vm)
     {
         if (Environment.GetEnvironmentVariable("GRAB_UPDATE") is { Length: > 0 } log) { Update(window, vm, log); return; }
@@ -511,7 +540,7 @@ internal static class Demo
         if (State is null) return;
         var info = new VideoInfo { Url = "https://www.youtube.com/watch?v=k3Xample", Title = "Building a cabin in the woods, start to finish", By = "Northline Outdoors", Duration = 1541, Site = "Youtube", HasSubs = true, AudioBytes = 24L << 20 };
         info.Video.AddRange([(2160, 1900L << 20, Kinds.Vp9, true, 30, false), (1080, 507L << 20, Kinds.Avc, true, 30, false), (720, 190L << 20, Kinds.Avc, true, 30, false), (480, 90L << 20, Kinds.Avc, true, 30, false)]);
-        if (State is "link" or "more" or "going" or "settings" or "undo" or "cleared" or "restored") { vm.LinkText = info.Url; vm.Show(info, null); }
+        if (State is "link" or "more" or "going" or "settings" or "undo" or "cleared" or "restored" or "hover") { vm.LinkText = info.Url; vm.Show(info, null); }
         if (State == "more") { vm.More = true; vm.TrimLo = 0.18; vm.TrimHi = 0.66; }
         if (State == "going") vm.DemoRows();
         if (State == "undo") { vm.DemoRows(); vm.Remove(vm.Items[1]); }
@@ -528,6 +557,7 @@ internal static class Demo
             vm.LinkText = list.Url; vm.Show(list, null);
             vm.Picking = true; vm.Toggle(vm.Entries[2]); vm.Toggle(vm.Entries[6]);
         }
+        if (State == "hover") { vm.DemoRows(); Hover(window); return; }
         if (State == "motion") { vm.LinkText = info.Url; vm.Show(info, null); Motion(window, vm); }
         if (Shot is null) return;
         DispatcherTimer.RunOnce(() =>

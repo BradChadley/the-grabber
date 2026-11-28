@@ -320,7 +320,7 @@
                           <Button Classes="icon" Click="FolderClick" IsVisible="{Binding ShowFolder}" ToolTip.Tip="Show in folder" AutomationProperties.Name="Show in folder">
                             <Path Data="M1.2,3.2 L5.2,3.2 L6.7,4.7 L12.8,4.7 L12.8,11.6 L1.2,11.6 Z" StrokeThickness="1.3" StrokeJoin="Round" />
                           </Button>
-                          <Button Classes="icon" Click="RemoveClick" ToolTip.Tip="{Binding CrossText}" AutomationProperties.Name="{Binding CrossText}">
+                          <Button Classes="icon x" Click="RemoveClick" ToolTip.Tip="{Binding CrossText}" AutomationProperties.Name="{Binding CrossText}">
                             <Path Data="M2.5,2.5 L11.5,11.5 M11.5,2.5 L2.5,11.5" StrokeThickness="1.6" StrokeLineCap="Round" />
                           </Button>
                         </StackPanel>
