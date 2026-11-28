@@ -815,6 +815,57 @@ public sealed class MainViewModel : Observable
         engineBusy = false;
     }
 
+    // The app's own version and updates (see Updates).
+    private string appText = "Version " + Updates.Version, appWord = "";
+    public string AppText { get => appText; private set => Set(ref appText, value); }
+    /// <summary>The word beside the version: Check, Restart now, or nothing while it is busy or cannot update itself.</summary>
+    public string AppWord { get => appWord; private set { if (Set(ref appWord, value)) Raise(nameof(HasAppWord)); } }
+    public bool HasAppWord => appWord.Length > 0;
+    private bool appBusy;
+    /// <summary>The window closes the app so the waiting version can go in and the app open again.</summary>
+    public event Action? RestartWanted;
+
+    /// <summary>What the row says when Settings opens.</summary>
+    public void ReadApp()
+    {
+        if (appBusy) return;
+        if (Updates.Ready is { } ready) { AppText = $"Version {ready} goes in when the app closes"; AppWord = "Restart now"; }
+        else { if (!AppText.EndsWith("up to date", StringComparison.Ordinal)) AppText = "Version " + Updates.Version; AppWord = Updates.Installed ? "Check" : ""; }
+    }
+
+    /// <summary>The word beside the version was clicked.</summary>
+    public async Task AppAction()
+    {
+        if (appBusy) return;
+        if (Updates.Ready is not null) { RestartWanted?.Invoke(); return; }
+        AppText = "Looking for a newer version"; AppWord = "";
+        await UpdateApp(quiet: false);
+    }
+
+    private async Task UpdateApp(bool quiet)
+    {
+        if (appBusy || !Updates.Installed) return;
+        appBusy = true;
+        try
+        {
+            string? ready = await Updates.GetAsync((version, percent) => Dispatcher.UIThread.Post(() => { if (appBusy) AppText = $"Getting version {version}, {percent}%"; }));
+            saved.AppChecked = DateTimeOffset.UtcNow.ToUnixTimeSeconds(); SaveSoon();
+            appBusy = false;
+            if (ready is null) AppText = $"Version {Updates.Version}, up to date";
+            ReadApp();
+        }
+        // Whatever stopped it (no connection, GitHub turning requests away, a full drive), the app carries on as it is.
+        catch (Exception) { appBusy = false; ReadApp(); if (!quiet) AppText = "Could not look for a newer version"; }
+    }
+
+    /// <summary>Once a day, after the window is up, the app looks for a newer version of itself and downloads it quietly.</summary>
+    public async void UpdateDaily()
+    {
+        if (Demo.On || Demo.Checking || closing || !Updates.Installed) return;
+        if (DateTimeOffset.UtcNow.ToUnixTimeSeconds() - saved.AppChecked < 24 * 3600) return;
+        await UpdateApp(quiet: true);
+    }
+
     public string SignInText => Engine.SignInName;
     public static readonly string[] SignInOptions = ["Off", "Firefox", "Chrome", "Edge", "Brave", "A cookies file"];
     /// <summary>Where a sign-in comes from when a site asks for one: "" for none, a browser's name, or "file:" and a path.</summary>

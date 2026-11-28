@@ -11,6 +11,7 @@ internal static class Program
     [STAThread]
     public static int Main(string[] args)
     {
+        Updates.Startup();
         Mark("main");
         Store.Off = Demo.On;
         // One The Grabber at a time: a second start just brings the first to the front.

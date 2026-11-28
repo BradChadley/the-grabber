@@ -60,8 +60,11 @@ public partial class MainWindow : Window
             LinkBox.Focus();
             Dispatcher.UIThread.Post(() => { vm.LoadThumbs(); Program.Mark("ready"); Demo.Run(this, vm); }, DispatcherPriority.Background);
             // Well after the window is up and usable, so it costs the start nothing.
-            DispatcherTimer.RunOnce(vm.FreshenDaily, TimeSpan.FromSeconds(4));
+            DispatcherTimer.RunOnce(() => { vm.FreshenDaily(); vm.UpdateDaily(); }, TimeSpan.FromSeconds(4));
         };
+        // A newer version that is downloaded goes in as the app closes; "Restart now" also opens the app again after.
+        vm.RestartWanted += () => { Updates.ApplyOnExit(restart: true); Close(); };
+        Closed += (_, _) => Updates.ApplyOnExit(restart: false);
         Closing += (_, _) => { Notice.Hide(Handle); Notice.Release(); Taskbar.Set(Handle, null); Taskbar.Release(); if (WindowState == WindowState.Normal) vm.RememberSize(Width, Height); vm.Close(); };
         AddHandler(KeyDownEvent, KeysDown, RoutingStrategies.Tunnel);
     }
@@ -187,12 +190,14 @@ public partial class MainWindow : Window
     {
         if (settingsOpen == open) return;
         settingsOpen = open;
-        Scrim.Classes.Set("open", open); Sheet.Classes.Set("open", open);
+        Scrim.Classes.Set("open", open); Sheet.Classes.Set("open", open); SettingsLink.Classes.Set("open", open);
         if (!open) { LinkBox.Focus(); return; }
         Sheet.Focus();
+        vm.ReadApp();
         if (!Demo.On) await vm.ReadEngine();
     }
     private async void UpdateEngineClick(object? sender, RoutedEventArgs e) => await vm.UpdateEngine();
+    private async void AppClick(object? sender, RoutedEventArgs e) => await vm.AppAction();
 
     private async void ChangeDirClick(object? sender, RoutedEventArgs e)
     {
@@ -227,7 +232,7 @@ internal static class Demo
     public static readonly string? Shot = Environment.GetEnvironmentVariable("GRAB_SHOT");
     public static bool On => State is not null;
     /// <summary>A real-link check is running the app (see Check): no notices, no update of its own.</summary>
-    public static readonly bool Checking = Environment.GetEnvironmentVariable("GRAB_AUTO") is { Length: > 0 };
+    public static readonly bool Checking = Environment.GetEnvironmentVariable("GRAB_AUTO") is { Length: > 0 } || Environment.GetEnvironmentVariable("GRAB_UPDATE") is { Length: > 0 };
 
     /// <summary>
     /// The whole path as a person takes it, on a real link: GRAB_AUTO is the link, GRAB_DIR where the file goes,
@@ -353,8 +358,32 @@ internal static class Demo
         window.Close();
     }
 
+    /// <summary>
+    /// The app's own update, as a person would do it from Settings: GRAB_UPDATE names a file to write what happened to.
+    /// It opens Settings, presses the word beside the version, waits for the answer, and closes; a version that was
+    /// downloaded goes in as it closes.
+    /// </summary>
+    private static async void Update(MainWindow window, MainViewModel vm, string log)
+    {
+        void Note(string line) { try { File.AppendAllText(log, line + "\n"); } catch (IOException) { } }
+        window.ShowSettings(true);
+        await Task.Delay(600);
+        Note($"opened | installed {Updates.Installed} | {vm.AppText} | word '{vm.AppWord}'");
+        if (vm.AppWord == "Check")
+        {
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            var asked = vm.AppAction();
+            string last = "";
+            while (!asked.IsCompleted && watch.Elapsed < TimeSpan.FromSeconds(300)) { await Task.Delay(50); if (vm.AppText != last) Note("  " + (last = vm.AppText)); }
+            Note($"checked {watch.ElapsedMilliseconds} ms | {vm.AppText} | word '{vm.AppWord}' | ready {Updates.Ready}");
+        }
+        if (Shot is not null) { await Task.Delay(500); using var picture = new RenderTargetBitmap(new PixelSize((int)window.ClientSize.Width, (int)window.ClientSize.Height), new Vector(96, 96)); picture.Render(window); picture.Save(Shot, PngBitmapEncoderOptions.Default); }
+        window.Close();
+    }
+
     public static void Run(MainWindow window, MainViewModel vm)
     {
+        if (Environment.GetEnvironmentVariable("GRAB_UPDATE") is { Length: > 0 } log) { Update(window, vm, log); return; }
         if (Environment.GetEnvironmentVariable("GRAB_AUTO") is { Length: > 0 } link) { Check(window, vm, link); return; }
         if (State is null) return;
         var info = new VideoInfo { Url = "https://www.youtube.com/watch?v=k3Xample", Title = "Building a cabin in the woods, start to finish", By = "Northline Outdoors", Duration = 1541, Site = "Youtube", HasSubs = true, AudioBytes = 24L << 20 };
@@ -363,6 +392,7 @@ internal static class Demo
         if (State == "more") { vm.More = true; vm.TrimLo = 0.18; vm.TrimHi = 0.66; }
         if (State == "going") vm.DemoRows();
         if (State == "undo") { vm.DemoRows(); vm.Remove(vm.Items[1]); }
+        if (State == "settings-bare") { vm.DemoEngine(); window.ShowSettings(true); }
         if (State == "settings") { vm.DemoRows(); vm.DemoEngine(); window.ShowSettings(true); }
         if (State == "list")
         {

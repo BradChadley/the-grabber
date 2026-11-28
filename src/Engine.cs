@@ -75,12 +75,14 @@ public sealed class EngineException(string message, string? raw = null) : Except
 /// <summary>Finds yt-dlp and its helpers, and builds every command line the app runs.</summary>
 public static class Engine
 {
-    public static readonly string DataDir = Environment.GetEnvironmentVariable("GRAB_DATA") is { Length: > 0 } custom ? custom
+    /// <summary>Everything the app keeps on the PC besides itself: the engine, the list, the settings. (The installed app is in its own folder, TheGrabberApp.)</summary>
+    public static readonly string HomeDir = Environment.GetEnvironmentVariable("GRAB_HOME") is { Length: > 0 } home ? home   // a check's stand-in for all of it
         : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "TheGrabber");
+    public static readonly string DataDir = Environment.GetEnvironmentVariable("GRAB_DATA") is { Length: > 0 } custom ? custom : HomeDir;
     // The engine is a program, not the user's data: it stays in the one real place even when a check points the data
     // elsewhere. Only a check of the first run on a PC that has nothing (GRAB_BIN) gives it an empty place of its own.
     public static readonly string BinDir = Environment.GetEnvironmentVariable("GRAB_BIN") is { Length: > 0 } bin ? bin
-        : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "TheGrabber", "bin");
+        : Path.Combine(HomeDir, "bin");
     public static readonly string CacheDir = Path.Combine(DataDir, "cache");
     public static readonly string ThumbDir = Path.Combine(DataDir, "thumbs");
     // The unpacked build: the same yt-dlp, but it does not unpack itself on every start (measured 0.47 s against 1.3 s).

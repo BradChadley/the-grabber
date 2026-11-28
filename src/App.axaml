@@ -131,12 +131,12 @@
       <Setter Property="BorderBrush" Value="{StaticResource LineHot}" />
       <Setter Property="BorderThickness" Value="1" />
       <Setter Property="CornerRadius" Value="16" />
-      <Setter Property="Padding" Value="22,18,22,10" />
-      <Setter Property="BoxShadow" Value="0 10 26 0 #A0000000" />
+      <Setter Property="Padding" Value="24,16,24,10" />
+      <Setter Property="BoxShadow" Value="0 18 48 0 #B0000000" />
       <Setter Property="Opacity" Value="0" />
       <Setter Property="IsHitTestVisible" Value="False" />
-      <Setter Property="RenderTransformOrigin" Value="100%,0%" />
-      <Setter Property="RenderTransform" Value="translateY(-12px)" />
+      <Setter Property="RenderTransformOrigin" Value="50%,50%" />
+      <Setter Property="RenderTransform" Value="translateY(10px) scale(0.97)" />
       <Setter Property="Transitions">
         <Transitions>
           <DoubleTransition Property="Opacity" Duration="0:0:0.2" Easing="CubicEaseOut" />
@@ -147,7 +147,15 @@
     <Style Selector="Border.sheet.open">
       <Setter Property="Opacity" Value="1" />
       <Setter Property="IsHitTestVisible" Value="True" />
-      <Setter Property="RenderTransform" Value="translateY(0px)" />
+      <Setter Property="RenderTransform" Value="translateY(0px) scale(1)" />
+    </Style>
+    <!-- A row of Settings: no side padding of its own, and a small drawing of what the row is about. -->
+    <Style Selector="Border.row.set"><Setter Property="Padding" Value="0" /></Style>
+    <Style Selector="Path.sym">
+      <Setter Property="Width" Value="16" /><Setter Property="Height" Value="16" />
+      <Setter Property="Stroke" Value="{StaticResource Dim}" /><Setter Property="StrokeThickness" Value="1.3" />
+      <Setter Property="StrokeJoin" Value="Round" /><Setter Property="StrokeLineCap" Value="Round" />
+      <Setter Property="HorizontalAlignment" Value="Left" /><Setter Property="VerticalAlignment" Value="Center" />
     </Style>
 
     <!-- Plain words that act: the app's everyday control. -->
@@ -188,12 +196,26 @@
       <Setter Property="Transitions"><Transitions><BrushTransition Property="Background" Duration="0:0:0.12" /></Transitions></Setter>
       <Setter Property="Template">
         <ControlTemplate>
-          <Border Background="{TemplateBinding Background}"><ContentPresenter Name="P" Content="{TemplateBinding Content}" HorizontalAlignment="Center" VerticalAlignment="Center" /></Border>
+          <Border Background="{TemplateBinding Background}" CornerRadius="{TemplateBinding CornerRadius}"><ContentPresenter Name="P" Content="{TemplateBinding Content}" HorizontalAlignment="Center" VerticalAlignment="Center" /></Border>
         </ControlTemplate>
       </Setter>
     </Style>
     <Style Selector="Button.cap:pointerover"><Setter Property="Background" Value="{StaticResource Card2}" /></Style>
     <Style Selector="Button.cap.close:pointerover"><Setter Property="Background" Value="#B23A2E" /></Style>
+    <!-- The gear: it brightens under the pointer and makes a sixth of a turn while Settings is open. -->
+    <Style Selector="Path.gear">
+      <Setter Property="Stroke" Value="{StaticResource Muted}" />
+      <Setter Property="RenderTransform" Value="rotate(0deg)" />
+      <Setter Property="Transitions">
+        <Transitions>
+          <TransformOperationsTransition Property="RenderTransform" Duration="0:0:0.35" Easing="CubicEaseOut" />
+          <BrushTransition Property="Stroke" Duration="0:0:0.15" />
+        </Transitions>
+      </Setter>
+    </Style>
+    <Style Selector="Button.gear:pointerover Path.gear"><Setter Property="Stroke" Value="{StaticResource Text}" /></Style>
+    <Style Selector="Button.gear.open Path.gear"><Setter Property="Stroke" Value="{StaticResource Loud}" /><Setter Property="RenderTransform" Value="rotate(60deg)" /></Style>
+    <Style Selector="Button.cap.round"><Setter Property="Width" Value="32" /><Setter Property="Height" Value="32" /><Setter Property="CornerRadius" Value="16" /></Style>
 
     <!-- A size tile: the tile is the control. -->
     <Style Selector="Button.tile">
@@ -289,6 +311,7 @@
     <Style Selector="Window.still Border.linkbox"><Setter Property="Transitions"><Transitions /></Setter></Style>
     <Style Selector="Window.still Border.scrim"><Setter Property="Transitions"><Transitions /></Setter></Style>
     <Style Selector="Window.still Border.sheet"><Setter Property="Transitions"><Transitions /></Setter></Style>
+    <Style Selector="Window.still Path.gear"><Setter Property="Transitions"><Transitions /></Setter></Style>
     <Style Selector="Window.still ToggleButton.sw /template/ Border"><Setter Property="Transitions"><Transitions /></Setter></Style>
   </Application.Styles>
 </Application>

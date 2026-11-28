@@ -271,6 +271,8 @@ public sealed class Saved
     public string SignIn { get; set; } = "";
     /// <summary>When the app last looked for a newer yt-dlp (it looks once a day).</summary>
     public long EngineChecked { get; set; }
+    /// <summary>When the app last looked for a newer version of itself (it looks once a day).</summary>
+    public long AppChecked { get; set; }
     /// <summary>Working folders of canceled downloads still to be removed, as "id|folder" (see MainViewModel.Owe).</summary>
     public List<string> Cleanup { get; set; } = [];
     public double Width { get; set; }
