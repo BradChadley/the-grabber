@@ -12,7 +12,7 @@ public sealed class MainViewModel : Observable
     private readonly Saved saved;
     /// <summary>The cleanups a past session left owing. Only these are paid at start; one owed since then belongs to its undo entry.</summary>
     private readonly string[] owedAtStart;
-    private readonly DispatcherTimer clock, saver, typing, forgetter;
+    private readonly DispatcherTimer clock, saver, typing, forgetter, followTimer;
     private CancellationTokenSource? reading;
     private VideoInfo? info;
     private string? usedLink;
@@ -35,6 +35,9 @@ public sealed class MainViewModel : Observable
         saved = Store.Load();
         owedAtStart = [.. saved.Cleanup];
         saveDir = saved.SaveDir is { Length: > 0 } dir && Directory.Exists(dir) ? dir : Environment.GetFolderPath(Environment.SpecialFolder.MyVideos);
+        soundDir = saved.SoundDir is { Length: > 0 } sound && Directory.Exists(sound) ? sound : "";
+        followTimer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMinutes(30) };
+        followTimer.Tick += (_, _) => FollowDue();
         subs = saved.Subs; sponsors = saved.Sponsors;
         Engine.SignIn = saved.SignIn;
         Engine.RateLimit = saved.RateLimit;
@@ -143,7 +146,26 @@ public sealed class MainViewModel : Observable
     private bool thumbGiven;
 
     private string saveDir;
-    public string SaveDir { get => saveDir; set { if (Set(ref saveDir, value)) { saved.SaveDir = value; SaveSoon(); } } }
+    public string SaveDir { get => saveDir; set { if (Set(ref saveDir, value)) { saved.SaveDir = value; Raise(nameof(CardDir)); Raise(nameof(SoundDirText)); SaveSoon(); } } }
+
+    private string soundDir;
+    /// <summary>Where sound-only files go: "" for the videos' folder.</summary>
+    public string SoundDir
+    {
+        get => soundDir;
+        set
+        {
+            // The same folder as videos is no choice of its own: it stays "the same", and follows the videos' folder.
+            string v = string.Equals(Path.GetFullPath(value ?? "").TrimEnd('\\'), Path.GetFullPath(saveDir).TrimEnd('\\'), StringComparison.OrdinalIgnoreCase) ? "" : value ?? "";
+            if (Set(ref soundDir, v)) { saved.SoundDir = v; Raise(nameof(SoundDirText)); Raise(nameof(CardDir)); SaveSoon(); }
+        }
+    }
+    private string SoundTo => soundDir.Length > 0 ? soundDir : saveDir;
+    public string SoundDirText => soundDir.Length > 0 ? soundDir : "Same folder as videos";
+    /// <summary>The card's own "Save to" row: the folder for what the chosen tile makes.</summary>
+    public string CardDir => AudioOnly ? SoundTo : saveDir;
+    /// <summary>The card's Change: changes the folder for the kind the chosen tile makes.</summary>
+    public void SetCardDir(string path) { if (AudioOnly) SoundDir = path; else SaveDir = path; }
 
     private bool subs, sponsors, canTrim, canSubs, canSponsors;
     public bool Subs { get => subs; set { if (Set(ref subs, value)) { saved.Subs = value; SaveSoon(); } } }
@@ -164,14 +186,50 @@ public sealed class MainViewModel : Observable
 
     private bool AudioOnly => Choices.FirstOrDefault(c => c.IsOn)?.Height == 0;
     public string TypeText => AudioOnly
-        ? saved.AudioType switch { "m4a" => "M4A", "orig" => "As the site has it", _ => "MP3, plays everywhere" }
+        ? saved.AudioType switch { "m4a" => "M4A", "opus" => "Opus, smallest", "orig" => "As the site has it", _ => "MP3, plays everywhere" }
         : saved.VideoType switch { "orig" => "As the site has it, best quality", "webm" => "Smallest file (WebM)", _ => "MP4, plays everywhere" };
-    public string[] TypeOptions => AudioOnly ? ["MP3, plays everywhere", "M4A", "As the site has it"] : ["MP4, plays everywhere", "Smallest file (WebM)", "As the site has it, best quality"];
+    public string[] TypeOptions => AudioOnly ? ["MP3, plays everywhere", "M4A", "Opus, smallest", "As the site has it"] : ["MP4, plays everywhere", "Smallest file (WebM)", "As the site has it, best quality"];
     public void SetType(int option)
     {
-        if (AudioOnly) saved.AudioType = option switch { 1 => "m4a", 2 => "orig", _ => "mp3" };
+        if (AudioOnly) saved.AudioType = option switch { 1 => "m4a", 2 => "opus", 3 => "orig", _ => "mp3" };
         else saved.VideoType = option switch { 1 => "webm", 2 => "orig", _ => "mp4" };
-        Raise(nameof(TypeText)); Sizes(); SaveSoon();
+        Raise(nameof(TypeText)); Raise(nameof(ShowQuality)); Sizes(); SaveSoon();
+    }
+
+    /// <summary>MP3's quality, shown when sound only is chosen as MP3.</summary>
+    public bool ShowQuality => AudioOnly && saved.AudioType == "mp3";
+    public static readonly (string Label, string Value)[] QualityOptions = [("Best (variable, about 245 kbps)", "0"), ("320 kbps", "320K"), ("192 kbps", "192K"), ("128 kbps", "128K")];
+    public string QualityText => saved.Mp3Quality is { Length: > 1 } q && q != "0" ? q[..^1] + " kbps" : "Best (variable)";
+    public void SetQuality(string value) { saved.Mp3Quality = value; Raise(nameof(QualityText)); Sizes(); SaveSoon(); }
+    private int Kbps => saved.Mp3Quality is { Length: > 1 } q && int.TryParse(q[..^1], out int k) ? k : 0;
+
+    // ---- subtitles in a chosen language ----------------------------------------------------------------------------
+
+    private string subCode = "en", subName = "English";
+    /// <summary>The languages this video has subtitles in, for the Change menu (machine-made ones say so).</summary>
+    public (string Code, string Label)[] SubOptions => info is null ? [] : info.SubLangs.Select(l => (l.Code, l.Auto ? l.Name + " (machine-made)" : l.Name)).ToArray();
+    public bool CanChangeSubs => info is { SubLangs.Count: > 1 };
+    public string SubText => subName + ", built into the file";
+    public void SetSubLang(string code)
+    {
+        if (info?.SubLangs.FirstOrDefault(l => l.Code == code) is not { Code: not null } lang) return;
+        subCode = lang.Code; subName = lang.Name + (lang.Auto ? " (machine-made)" : "");
+        saved.SubLang = lang.Code.EndsWith("-orig", StringComparison.Ordinal) ? lang.Code[..^5] : lang.Code; saved.SubName = lang.Name;
+        Subs = true; Raise(nameof(SubText)); SaveSoon();
+    }
+    /// <summary>The track for a video just read: the language picked last if it has it, else English, else its first.</summary>
+    private void PickSubs(VideoInfo read)
+    {
+        string want = saved.SubLang is { Length: > 0 } w ? w : "en", bare = want.Split('-')[0];
+        static bool Of(string code, string lang) => code == lang || code.StartsWith(lang + "-", StringComparison.Ordinal);
+        var langs = read.SubLangs;
+        var pick = langs.FirstOrDefault(l => l.Code == want);
+        if (pick.Code is null) pick = langs.FirstOrDefault(l => Of(l.Code, bare));
+        if (pick.Code is null) pick = langs.FirstOrDefault(l => Of(l.Code, "en"));
+        if (pick.Code is null && langs.Count > 0) pick = langs[0];
+        if (pick.Code is null) { subCode = want; subName = saved.SubName is { Length: > 0 } n ? n : want; }
+        else { subCode = pick.Code; subName = pick.Name + (pick.Auto ? " (machine-made)" : ""); }
+        Raise(nameof(SubText)); Raise(nameof(CanChangeSubs));
     }
 
     /// <summary>Lets go of the link that was read: stops a read in flight, forgets its details, folds its card.</summary>
@@ -291,7 +349,7 @@ public sealed class MainViewModel : Observable
     private async Task<bool> ReadAgainNewer(EngineException e, CancellationTokenSource cts)
     {
         string text = linkText;
-        if (readAgain == text || !Engine.MaybeEngine(e.Raw ?? e.Message) || working.Count > 0 || updating || engineBusy || Demo.On) return false;
+        if (readAgain == text || !Engine.MaybeEngine(e.Raw ?? e.Message) || working.Count > 0 || updating || engineBusy || lookingNow || Demo.On) return false;
         engineBusy = true;
         try
         {
@@ -352,6 +410,8 @@ public sealed class MainViewModel : Observable
         Duration = read.Duration;
         CanTrim = read.Batch is null && !read.IsPlaylist && read.Duration > 2;
         canSubs = read.HasSubs || read.IsPlaylist || read.Batch is not null;
+        PickSubs(read);
+        LookForSeen(read);
         CanSponsors = read.Site.Contains("youtube", StringComparison.OrdinalIgnoreCase) || read.Batch is not null;
 
         Entries.Clear(); Picking = false;
@@ -362,7 +422,7 @@ public sealed class MainViewModel : Observable
         if (taken.Count > 0 && Entries.Count > 0 && !read.Nested) Detail += Fresh == 0 ? " · none new" : $" · {Fresh} new";
         newOnly = read.ListId is { } list && !read.Nested && Entries.Count > 0 && saved.NewOnly.Contains(list);
         if (newOnly) foreach (var e in Entries) e.IsOn = !taken.Contains(e.Id);
-        Raise(nameof(NewOnly)); Raise(nameof(CanNewOnly)); Raise(nameof(NewText));
+        Raise(nameof(NewOnly)); Raise(nameof(CanNewOnly)); Raise(nameof(NewText)); Raise(nameof(Following));
         Raise(nameof(CanPick)); Raise(nameof(PickText));
 
         Choices.Clear();
@@ -386,7 +446,7 @@ public sealed class MainViewModel : Observable
             ?? Choices.Where(c => c.Height > 0 && c.Height <= saved.Pref).MaxBy(c => c.Height)
             ?? Choices[0];
         pick.IsOn = true;
-        Raise(nameof(TypeText)); Sizes();
+        Raise(nameof(TypeText)); Raise(nameof(ShowQuality)); Raise(nameof(CardDir)); Sizes();
         IsReading = false; HasError = false; HasInfo = true; HasLink = true;
     }
 
@@ -443,7 +503,7 @@ public sealed class MainViewModel : Observable
     {
         foreach (var c in Choices) c.IsOn = c == choice;
         saved.Pref = choice.Height; SaveSoon();
-        Raise(nameof(TypeText)); Sizes();
+        Raise(nameof(TypeText)); Raise(nameof(ShowQuality)); Raise(nameof(CardDir)); Sizes();
     }
 
     /// <summary>Works out each tile's size and the line beside the Download word.</summary>
@@ -476,16 +536,20 @@ public sealed class MainViewModel : Observable
                 if (bytes > 0) bytes += voice;
             }
             c.Bytes = (long)(bytes * part);
-            string kind = c.Height == 0 ? (saved.AudioType switch { "m4a" => "M4A", "orig" => "Sound", _ => "MP3" }) : "Video";
+            // Sound as Opus is the site's own Opus when there is one; MP3 at a set bitrate is that bitrate for the length.
+            if (c.Height == 0 && saved.AudioType == "opus" && info.OpusBytes > 0) c.Bytes = (long)(info.OpusBytes * part);
+            if (c.Height == 0 && saved.AudioType == "mp3" && Kbps > 0 && info.Duration > 0) c.Bytes = (long)(info.Duration * part * Kbps * 125);
+            string kind = c.Height == 0 ? (saved.AudioType switch { "m4a" => "M4A", "opus" => "Opus", "orig" => "Sound", _ => "MP3" }) : "Video";
             c.Sub = c.Bytes > 0 ? $"{kind} · {Words.Size(c.Bytes)}" : kind;
         }
         var on = Choices.FirstOrDefault(c => c.IsOn);
         if (on is null) return;
-        string sound = on.Height == 0 ? "sound only" : "always with sound";
+        // Video comes with its sound, so that goes unsaid; only sound alone is worth saying.
+        string? sound = on.Height == 0 ? "sound only" : null;
         int videos = Entries.Count > 0 ? Picked : info.Count;
         if (Entries.Count > 0 && videos == 0) { GoNote = newOnly && Fresh == 0 ? "Nothing new in this list" : "No videos chosen"; return; }
         string lead = info.Batch is { } batch ? $"{batch.Length} downloads" : info.IsPlaylist && videos > 0 ? (videos == 1 ? "1 video" : $"{videos} videos") : on.Bytes > 0 ? "About " + Words.Size(on.Bytes) : "";
-        GoNote = lead.Length > 0 ? $"{lead}, {sound}" : char.ToUpperInvariant(sound[0]) + sound[1..];
+        GoNote = sound is null ? lead : lead.Length > 0 ? $"{lead}, {sound}" : "Sound only";
     }
 
     // ---- downloads ----------------------------------------------------------------------------------------------
@@ -493,7 +557,33 @@ public sealed class MainViewModel : Observable
     public bool HasItems => Items.Count > 0;
     public bool HasOlder => older.Count > 0;
     public string OlderText => older.Count > 0 ? $"Show {older.Count} older" : "";
-    private void ListChanged() { Raise(nameof(HasItems)); Raise(nameof(IsBare)); Raise(nameof(GrabbedCount)); Raise(nameof(HasEnded)); }
+    private void ListChanged() { Raise(nameof(HasItems)); Raise(nameof(IsBare)); Raise(nameof(GrabbedCount)); Raise(nameof(HasEnded)); Raise(nameof(ShowSearch)); Raise(nameof(FoundText)); }
+
+    // ---- searching the list --------------------------------------------------------------------------------------
+
+    private string query = "";
+    /// <summary>What is typed in the list's search box: rows whose title has every word in it stay, the rest fold away.</summary>
+    public string Query
+    {
+        get => query;
+        set
+        {
+            if (!Set(ref query, value ?? "")) return;
+            if (query.Length > 0 && older.Count > 0) ShowOlder();   // the older ones are searched too
+            foreach (var item in Items) item.Hit = Fits(item);
+            Raise(nameof(FoundText)); Raise(nameof(ShowSearch));
+        }
+    }
+    private bool Fits(DownloadItem item)
+    {
+        if (query.Length == 0) return true;
+        foreach (string word in query.Split(' ', StringSplitOptions.RemoveEmptyEntries))
+            if (!item.Title.Contains(word, StringComparison.OrdinalIgnoreCase) && !item.Label.Contains(word, StringComparison.OrdinalIgnoreCase)) return false;
+        return true;
+    }
+    /// <summary>The search box comes once the list is long.</summary>
+    public bool ShowSearch => GrabbedCount > 8 || query.Length > 0;
+    public string FoundText => query.Length == 0 ? "" : $"{Items.Count(i => !i.Gone && i.Hit)} of {GrabbedCount}";
     /// <summary>How many downloads the list holds (those not shown yet included), beside the GRABBED heading.</summary>
     public int GrabbedCount => Items.Count(i => !i.Gone) + older.Count;
 
@@ -501,6 +591,7 @@ public sealed class MainViewModel : Observable
     {
         foreach (var s in older) Items.Add(FromSaved(s));
         older.Clear(); Raise(nameof(HasOlder)); Raise(nameof(OlderText)); Raise(nameof(HasManyFailed)); Raise(nameof(GrabbedCount));
+        foreach (var item in Items) item.Hit = Fits(item);
         LoadThumbs();
     }
 
@@ -513,13 +604,15 @@ public sealed class MainViewModel : Observable
         {
             var req = new Request
             {
-                Url = url, InfoFile = read.InfoFile, Height = choice.Height, Dir = saveDir,
+                Url = url, InfoFile = read.InfoFile, Height = choice.Height, Dir = choice.Height == 0 ? SoundTo : saveDir,
                 Type = choice.Height == 0 ? saved.AudioType : saved.VideoType,
+                Quality = saved.Mp3Quality, Names = saved.Names, VideoKey = read.Batch is null && !read.IsPlaylist ? read.VideoKey : null,
+                SubLang = subCode, SubExact = read.Batch is null && !read.IsPlaylist && read.SubLangs.Any(l => l.Code == subCode),
                 Subs = subs && ShowSubs, Sponsors = sponsors && canSponsors && !Trimmed, Playlist = read.IsPlaylist,
                 Start = Trimmed ? trimLo * read.Duration : 0, End = Trimmed && trimHi < 0.9995 ? trimHi * read.Duration : 0,
                 ExpectBytes = choice.Bytes, Items = PickedItems(), Ids = PickedItems() is null ? null : Entries.Where(e => e.IsOn).Select(e => e.Id).ToArray(), SignIn = read.SignIn,
                 Length = read.Duration, Tall = TallFor(choice.Height), ListId = read.ListId, Adding = newOnly && read.IsPlaylist,
-                AddTo = newOnly && read.IsPlaylist ? Lists.Folder(read.ListId, saveDir) : null,
+                AddTo = newOnly && read.IsPlaylist ? Lists.Folder(read.ListId, choice.Height == 0 ? SoundTo : saveDir) : null,
             };
             if (req.IsPart) (req.Whole, req.CutShare) = PartPlan(req, choice.Bytes, read);
             var item = new DownloadItem { Req = req, Label = choice.Label.StartsWith("Best", StringComparison.Ordinal) ? "Best" : choice.Label, Title = read.Batch is null ? read.Title : Short(url), NeedsTitle = read.Batch is not null, Thumb = read.Batch is null ? Thumb : null };
@@ -528,6 +621,8 @@ public sealed class MainViewModel : Observable
             if (read.Batch is null && Thumb is { } picture) { thumbGiven = true; Thumbs.Keep(picture, item.Id); }
         }
         usedLink = read.Batch is null ? read.Url : null;
+        // A followed list takes its new videos the way it was taken this time.
+        if (read.ListId is { } followed && saved.Follows.FirstOrDefault(f => f.ListId == followed) is { } follow) Fill(follow, read, choice);
         // The details file now belongs to the download.
         info = null;
         Reset();
@@ -567,6 +662,7 @@ public sealed class MainViewModel : Observable
 
     private void Add(DownloadItem item)
     {
+        item.Hit = Fits(item);
         Items.Insert(0, item);
         ListChanged();
         // Open the row once it is on screen, so it grows into place instead of popping in.
@@ -583,6 +679,49 @@ public sealed class MainViewModel : Observable
         for (int i = Items.Count - 1; i >= 0 && working.Count < AtOnce; i--)
             if (Items[i] is { State: ItemState.Queued, Gone: false, WaitNote: null } next && !working.Contains(next)) _ = Run(next);
         if (working.Count > 0) clock.Start(); else clock.Stop();
+        Number();
+    }
+
+    /// <summary>The waiting rows learn their place in line: the lowest on the list goes first.</summary>
+    private void Number()
+    {
+        int place = 0;
+        for (int i = Items.Count - 1; i >= 0; i--)
+            if (Items[i] is { State: ItemState.Queued, Gone: false, WaitNote: null } waiting && !working.Contains(waiting)) waiting.Line(++place);
+    }
+
+    /// <summary>A waiting row goes to the front of the line: just under the lowest waiting row, which is where the next one is taken from.</summary>
+    public void StartNext(DownloadItem item)
+    {
+        if (item.Gone || item.State != ItemState.Queued) return;
+        int last = -1;
+        for (int i = Items.Count - 1; i >= 0; i--) if (Items[i] is { State: ItemState.Queued, Gone: false } w && w != item && !working.Contains(w)) { last = i; break; }
+        int from = Items.IndexOf(item);
+        if (last < 0 || from < 0 || from >= last) return;
+        Items.Move(from, last);
+        Pump(); SaveSoon();
+    }
+
+    /// <summary>A waiting row taken to the back of the line.</summary>
+    public void StartLast(DownloadItem item)
+    {
+        if (item.Gone || item.State != ItemState.Queued) return;
+        int first = -1;
+        for (int i = 0; i < Items.Count; i++) if (Items[i] is { State: ItemState.Queued, Gone: false } w && w != item && !working.Contains(w)) { first = i; break; }
+        int from = Items.IndexOf(item);
+        if (first < 0 || from < 0 || from <= first) return;
+        Items.Move(from, first);
+        Pump(); SaveSoon();
+    }
+
+    /// <summary>A waiting row dragged onto another waiting row takes its place in line.</summary>
+    public void MoveQueued(DownloadItem item, DownloadItem onto)
+    {
+        if (item == onto || item.Gone || onto.Gone || item.State != ItemState.Queued || onto.State != ItemState.Queued) return;
+        int from = Items.IndexOf(item), to = Items.IndexOf(onto);
+        if (from < 0 || to < 0) return;
+        Items.Move(from, to);
+        Number(); SaveSoon();
     }
 
     private async Task Run(DownloadItem item)
@@ -595,6 +734,17 @@ public sealed class MainViewModel : Observable
         string? error = null; int code = -1; bool done = false, cutting = false;
         try
         {
+            // "Only the new ones" queued twice, or behind a followed list's own look: what was taken meanwhile is left out.
+            if (item.Req is { Adding: true, ListId: { } adding, Ids: { Length: > 0 } wanted } && !item.Req.IsPart)
+            {
+                var have = await Task.Run(() => Lists.Taken(adding));
+                if (wanted.Any(have.Contains))
+                {
+                    var left = wanted.Where(id => !have.Contains(id)).ToArray();
+                    if (left.Length == 0) { item.Req.Ids = left; done = true; item.File = item.Req.AddTo ?? item.Req.Dir; throw new NothingLeft(); }
+                    item.Req.Ids = left; item.Req.Items = null;   // the ids alone pick them: places in the list can shift
+                }
+            }
             string stage = await Task.Run(() => Engine.MakeStage(item.Req, item.Id));
             bool useInfo = item.Req.InfoFile is { } f && File.Exists(f);
             item.IdsPath = Path.Combine(stage, Engine.IdsFile);
@@ -630,6 +780,12 @@ public sealed class MainViewModel : Observable
                 // own count, and these files are still there to be delivered.
                 error ??= said;   // the first reason is the useful one
                 if (code == 0 || item.StopFor is not null || item.Gone) break;
+                // Subtitles the site would not hand over (it turns requests away now and then) are not worth the video:
+                // it is taken without them, once, and the row says so.
+                if (item.Req.Subs && said is not null && said.Contains("subtitles", StringComparison.OrdinalIgnoreCase))
+                {
+                    item.Req.Subs = false; item.Label += " · no subtitles"; error = null; item.ResetProgress(); continue;
+                }
                 // A link queued unread can turn out to want a sign-in; with one chosen in Settings, it gets one more try with it.
                 if (!item.Req.SignIn && Engine.SignIn.Length > 0 && Engine.WantsSignIn(said)) { item.Req.SignIn = true; useInfo = false; error = null; item.ResetProgress(); continue; }
                 // Saved link details go stale (addresses inside them expire). Only then is a fresh read worth one more try;
@@ -661,26 +817,34 @@ public sealed class MainViewModel : Observable
                 // Every video finished in any try, read before the working folder is emptied or becomes the list's folder.
                 var pairs = await Task.Run(() => Engine.ReadIds(stage));
                 // Cancel is honored up to the moment the files are made visible; from there the delivery is carried through.
-                var (file, bytes, problem) = await Task.Run(() => Engine.Deliver(item.Req, item.Id, announced, list, () => item.Gone));
+                // Each file that reaches the folder is written down as it moves, so a list remembers it even when a
+                // later move fails, and under whatever free name it got ("Title (2).mp4").
+                var moved = new List<(string From, string To)>();
+                string? file = null; long bytes = 0; string? problem = null;
+                try { (file, bytes, problem) = await Task.Run(() => Engine.Deliver(item.Req, item.Id, announced, list, () => item.Gone, moved)); }
+                finally
+                {
+                    if (item.Req.ListId is { } listId && moved.Count > 0)
+                    {
+                        var arrived = moved.Select(m => m.From).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                        string dir = item.Req.Dir, home = file is not null && Directory.Exists(file) ? file : "";
+                        await Task.Run(() =>
+                        {
+                            Lists.Add(listId, pairs.Where(p => arrived.Contains(p.Name)).Select(p => p.Id));
+                            if (home.Length > 0) Lists.SetFolder(listId, dir, home);
+                        });
+                    }
+                }
                 if (problem is null)
                 {
                     item.File = file; item.Bytes = bytes; done = true;
-                    if (item.Req.ListId is { } listId)
-                    {
-                        // Remembered only for what reached the folder, and the folder itself, so the next new ones can join it.
-                        string dir = item.Req.Dir;
-                        await Task.Run(() =>
-                        {
-                            Lists.Add(listId, pairs.Where(p => file is not null && File.Exists(Path.Combine(file, p.Name))).Select(p => p.Id));
-                            if (file is not null && Directory.Exists(file)) Lists.SetFolder(listId, dir, file);
-                        });
-                    }
                     Learn(item);
                 }
                 // Nothing made and nothing announced, for a link that was queued unread: it was turned away as a plain file.
                 else error = item.NeedsTitle && announced is null && item.Announced is null && !item.IsList ? Engine.NotMediaText : problem;
             }
         }
+        catch (NothingLeft) { }
         catch (EngineException e) { error = e.Message; }
         catch (CutException e) { error = e.Message; }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
@@ -729,14 +893,18 @@ public sealed class MainViewModel : Observable
         item.State = ItemState.Failed;
     }
 
-    /// <summary>The file a whole download made in its working folder: the one the engine named, else the largest there.</summary>
+    /// <summary>
+    /// The file a whole download made in its working folder: the one the engine named. When it named none (a try that
+    /// found the file already whole), only a lone video or sound file there is taken; with several, none is guessed at.
+    /// </summary>
     private static string? Made(DownloadItem item, string stage)
     {
         if (item.Announced is { } said && File.Exists(said)) return said;
         try
         {
-            return Directory.EnumerateFiles(stage).Where(f => !f.EndsWith(".part", StringComparison.OrdinalIgnoreCase) && !f.EndsWith(".ytdl", StringComparison.OrdinalIgnoreCase) && !Path.GetFileName(f).StartsWith('.'))
-                .OrderByDescending(f => new FileInfo(f).Length).FirstOrDefault();
+            string[] media = [".mp4", ".webm", ".mkv", ".mov", ".m4a", ".mp3", ".opus", ".ogg", ".flac", ".wav"];
+            var files = Directory.EnumerateFiles(stage).Where(f => media.Contains(Path.GetExtension(f).ToLowerInvariant()) && !Path.GetFileName(f).StartsWith('.')).Take(2).ToList();
+            return files.Count == 1 ? files[0] : null;
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return null; }
     }
@@ -776,7 +944,7 @@ public sealed class MainViewModel : Observable
             newer = newest is not null && (have != newest || !Engine.OwnsYtDlp);
             if (newer)
             {
-                while ((working.Count > 0 || reading is not null || engineBusy) && !closing && Waiting()) await Task.Delay(400);
+                while ((working.Count > 0 || reading is not null || engineBusy || lookingNow) && !closing && Waiting()) await Task.Delay(400);
                 if (closing || !Waiting()) { newer = false; return; }
                 updating = engineBusy = true;
                 try { await Engine.InstallAsync(); Checked(); } finally { updating = engineBusy = false; }
@@ -855,6 +1023,18 @@ public sealed class MainViewModel : Observable
         }
         SaveSoon();
     }
+
+    /// <summary>The page the download came from, in the browser. Only web addresses are ever opened this way.</summary>
+    public void OpenPage(DownloadItem item)
+    {
+        if (Links(item.Req.Url) is not [{ } page]) return;
+        try { Process.Start(new ProcessStartInfo(page) { UseShellExecute = true })?.Dispose(); }
+        catch (Exception e) when (e is System.ComponentModel.Win32Exception or IOException) { }
+    }
+    /// <summary>The row's link goes back into the box to be read and taken again.</summary>
+    public void GetAgain(DownloadItem item) { if (Links(item.Req.Url).Length == 1) LinkText = item.Req.Url; }
+    /// <summary>The finished file to copy, when it is one file that is still there.</summary>
+    public static string? FileOf(DownloadItem item) => item.State == ItemState.Done && item.File is { } f && File.Exists(f) ? f : null;
 
     /// <summary>A finished file, picked out in its folder.</summary>
     public void ShowInFolder(DownloadItem item) { if (!item.Gone && item.State == ItemState.Done) Open(item.File, select: true); }
@@ -1059,6 +1239,11 @@ public sealed class MainViewModel : Observable
         catch (Exception e) when (e is System.ComponentModel.Win32Exception or IOException) { }
     }
     public void OpenSaveDir() => Open(saveDir, select: false);
+    public void OpenSoundDir() => Open(SoundTo, select: false);
+
+    /// <summary>The grabber: links are made to open this app, and the page with the "Grab it" button opens in the browser.</summary>
+    public void SetUpBrowser() { Browser.OpenPage(); Raise(nameof(BrowserText)); }
+    public string BrowserText => Demo.On || !Browser.Registered ? "A bookmark that sends the page here" : "Set up. Click Grab it on a video page";
 
     private bool swept;
     private static readonly DateTime Started = DateTime.Now;
@@ -1081,6 +1266,33 @@ public sealed class MainViewModel : Observable
     }
 
     internal void DemoEngine() { EngineText = "yt-dlp 2026.11.23, the newest"; HelpersText = "deno 2.9.8 · ffmpeg 9.0.2 (yours)"; }
+
+    /// <summary>Made-up waiting rows, a long list, follows: for pictures of the app.</summary>
+    internal void DemoMore(string state)
+    {
+        if (state == "queue")
+        {
+            foreach (string name in (string[])["First night", "The stove", "Wiring by lamplight"])
+            {
+                var row = new DownloadItem { Title = name, Label = "1080p", Shown = true };
+                row.State = ItemState.Queued; Items.Insert(1, row);
+            }
+            ListChanged(); Number();
+        }
+        if (state == "search")
+        {
+            for (int i = 0; i < 7; i++) { var row = new DownloadItem { Title = (i % 2 == 0 ? "Night walk, part " : "Morning coffee, take ") + (i + 1), Label = "720p", Bytes = (40L + i) << 20, When = DateTime.Now.AddDays(-20 - i), Shown = true }; row.State = ItemState.Done; Items.Add(row); }
+            ListChanged(); Query = "night";
+        }
+        if (state == "following")
+        {
+            long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            saved.Follows.Add(new Follow { ListId = "a", Title = "Cabin build, the whole series", Height = 1080, Label = "1080p", Type = "mp4", Checked = now - 600, LastNew = 2 });
+            saved.Follows.Add(new Follow { ListId = "b", Title = "@BlenderStudio", Height = Request.Best, Label = "Best", Type = "mp4", Checked = now - 900 });
+            saved.Follows.Add(new Follow { ListId = "c", Title = "Lo-fi for late work", Height = 0, Label = "Audio only", Type = "mp3", Checked = now - 1200 });
+            ShowFollows = true;
+        }
+    }
 
     /// <summary>Made-up rows for pictures of the app.</summary>
     internal void DemoRows()
@@ -1132,11 +1344,11 @@ public sealed class MainViewModel : Observable
             string? have = await Engine.VersionAsync(), newest = await Engine.LatestVersionAsync();
             if (newest is null) return null;
             // A copy found elsewhere on the PC is left alone: the app fetches its own and uses that from then on.
-            bool quiet = working.Count == 0 && reading is null && !updating;
+            bool quiet = working.Count == 0 && reading is null && !updating && !lookingNow;
             // The helpers too, when they are the app's own and nothing is running (a running engine holds them open).
             // Counted as looked at only when they were; a busy day leaves them for the next quiet moment.
             if (quiet && await FreshenHelpers()) { saved.HelpersChecked = DateTimeOffset.UtcNow.ToUnixTimeSeconds(); SaveSoon(); }
-            quiet = working.Count == 0 && reading is null && !updating;   // the helpers took a while: look again
+            quiet = working.Count == 0 && reading is null && !updating && !lookingNow;   // the helpers took a while: look again
             if (have == newest && Engine.OwnsYtDlp) { Checked(); return "the newest"; }
             // The engine cannot be replaced while it runs. Today's look is not counted as done, so it comes round
             // again the moment the last download ends.
@@ -1155,7 +1367,7 @@ public sealed class MainViewModel : Observable
     /// <returns>True when both were looked at to the end; false leaves them due at the next quiet moment.</returns>
     private async Task<bool> FreshenHelpers()
     {
-        bool Quiet() => working.Count == 0 && reading is null && !updating;
+        bool Quiet() => working.Count == 0 && reading is null && !updating && !lookingNow;
         bool whole = true;
         try
         {
@@ -1260,6 +1472,12 @@ public sealed class MainViewModel : Observable
         await UpdateApp(quiet: true);
     }
 
+    // How files are named.
+    public static readonly (string Value, string Label)[] NamesOptions = [("title", "Title"), ("channel", "Channel - Title"), ("date", "Date - Title")];
+    public string NamesText => saved.Names switch { "channel" => "Channel - Title", "date" => "Date - Title", _ => "Title" };
+    public string NamesExample => saved.Names switch { "channel" => "Northline Outdoors - The stove.mp4", "date" => "2026-11-28 - The stove.mp4", _ => "The stove.mp4" };
+    public void SetNames(string value) { saved.Names = value is "channel" or "date" ? value : "title"; Raise(nameof(NamesText)); Raise(nameof(NamesExample)); SaveSoon(); }
+
     // How many at once, and how fast each may go.
     public string AtOnceText => AtOnce == 1 ? "One at a time" : $"{AtOnce} at a time";
     public static readonly int[] AtOnceOptions = [1, 2, 3, 4, 5, 6];
@@ -1276,6 +1494,177 @@ public sealed class MainViewModel : Observable
     {
         Engine.SignIn = saved.SignIn = source;
         Raise(nameof(SignInText)); SaveSoon();
+    }
+
+    // ---- already grabbed ------------------------------------------------------------------------------------------
+
+    private string seenText = "", seenFile = "";
+    private bool hasSeen, seenThere;
+    /// <summary>The link just read was taken before: when, how, and how big.</summary>
+    public string SeenText { get => seenText; private set => Set(ref seenText, value); }
+    public bool HasSeen { get => hasSeen; private set => Set(ref hasSeen, value); }
+    /// <summary>The file from then is still where it went.</summary>
+    public bool SeenThere { get => seenThere; private set => Set(ref seenThere, value); }
+    public void ShowSeen() { if (seenFile.Length > 0) Open(seenFile, select: true); }
+
+    /// <summary>Looks through the list (those not shown yet too) for the same video finished before.</summary>
+    private void LookForSeen(VideoInfo read)
+    {
+        HasSeen = false; seenFile = "";
+        if (read.Batch is not null || read.IsPlaylist) return;
+        bool Same(Request r) => read.VideoKey is { } key && r.VideoKey == key || string.Equals(r.Url, read.Url, StringComparison.Ordinal) && !r.Playlist;
+        var row = Items.FirstOrDefault(i => !i.Gone && i.State == ItemState.Done && Same(i.Req));
+        (DateTime When, string Label, long Bytes, string? File)? found = row is not null ? (row.When, row.Label, row.Bytes, row.File)
+            : older.FirstOrDefault(o => (ItemState)o.State == ItemState.Done && Same(o.Req)) is { } old ? (DateTimeOffset.FromUnixTimeSeconds(old.When).LocalDateTime, old.Label, old.Bytes, old.File) : null;
+        if (found is not { } f) return;
+        bool there = f.File is { } path && File.Exists(path);
+        seenFile = there ? f.File! : "";
+        SeenThere = there;
+        string when = f.When.Date == DateTime.Today ? "today" : f.When.Date == DateTime.Today.AddDays(-1) ? "yesterday" : Words.Day(f.When);
+        SeenText = string.Join(" · ", new[] { "Grabbed " + when, f.Label, f.Bytes > 0 ? Words.Size(f.Bytes) : "", there ? "" : "the file has moved" }.Where(t => t.Length > 0));
+        HasSeen = true;
+    }
+
+    // ---- following lists ------------------------------------------------------------------------------------------
+
+    public ObservableCollection<FollowRow> FollowRows { get; } = [];
+    /// <summary>A followed list has new videos and they were queued: the window says so quietly.</summary>
+    public event Action<string, string>? Followed;
+    private CancellationTokenSource? looking;
+    private bool lookingNow;
+
+    /// <summary>The list on the card is followed: its new videos come in by themselves from now on.</summary>
+    public bool Following
+    {
+        get => info?.ListId is { } list && saved.Follows.Any(f => f.ListId == list);
+        set
+        {
+            if (info is not { ListId: { } list } read || value == Following) return;
+            saved.Follows.RemoveAll(f => f.ListId == list);
+            if (value && Choices.FirstOrDefault(c => c.IsOn) is { } choice)
+            {
+                var follow = new Follow { ListId = list, Url = read.Url, Title = read.Title, Checked = DateTimeOffset.UtcNow.ToUnixTimeSeconds() };
+                Fill(follow, read, choice);
+                saved.Follows.Add(follow);
+                // What the list holds today is not "new": only what comes after is fetched by itself.
+                var ids = Entries.Select(e => e.Id).ToArray();
+                _ = Task.Run(() => Lists.Add(Lists.Seen(list), ids));
+            }
+            Raise(nameof(Following)); FollowList(); SaveSoon();
+        }
+    }
+
+    private void Fill(Follow f, VideoInfo read, Choice choice)
+    {
+        f.Height = choice.Height; f.Label = choice.Label.StartsWith("Best", StringComparison.Ordinal) ? "Best" : choice.Label;
+        f.Type = choice.Height == 0 ? saved.AudioType : saved.VideoType; f.Dir = choice.Height == 0 ? SoundTo : saveDir;
+        f.Subs = subs && ShowSubs; f.SubLang = saved.SubLang; f.Quality = saved.Mp3Quality; f.Names = saved.Names;
+        if (read.Title.Length > 0) f.Title = read.Title;
+    }
+
+    public string FollowingText
+    {
+        get
+        {
+            int n = saved.Follows.Count;
+            if (n == 0) return "Nothing yet. Turn on Follow on a list's card";
+            if (lookingNow) return "Looking now";
+            long last = saved.Follows.Max(f => f.Checked);
+            int fresh = saved.Follows.Where(f => f.Checked >= last - 3600).Sum(f => f.LastNew);
+            string when = last == 0 ? "" : Words.When(DateTimeOffset.FromUnixTimeSeconds(last).LocalDateTime);
+            return (n == 1 ? "1 list" : $"{n} lists") + (when.Length > 0 ? $", looked at {when}" : "") + (fresh > 0 ? $", {fresh} new" : "");
+        }
+    }
+    public bool HasFollows => saved.Follows.Count > 0;
+    internal string? ListIdForCheck => info?.ListId;
+    private bool showFollows;
+    public bool ShowFollows { get => showFollows; set { if (Set(ref showFollows, value)) { Raise(nameof(FollowsLink)); if (value) FollowList(); } } }
+    public string FollowsLink => showFollows ? "Hide them" : "See them";
+
+    /// <summary>The rows under Following in Settings, made afresh when something changed.</summary>
+    private void FollowList()
+    {
+        Raise(nameof(FollowingText)); Raise(nameof(HasFollows));
+        if (saved.Follows.Count == 0) ShowFollows = false;
+        if (!showFollows) { FollowRows.Clear(); return; }
+        FollowRows.Clear();
+        foreach (var f in saved.Follows)
+        {
+            string kind = f.Height == 0 ? "Audio only " + f.Type.ToUpperInvariant() : f.Label + " " + (f.Type == "orig" ? "" : f.Type.ToUpperInvariant());
+            string news = f.Checked == 0 ? "not looked at yet" : f.LastNew > 0 ? $"{f.LastNew} new {Words.When(DateTimeOffset.FromUnixTimeSeconds(f.Checked).LocalDateTime)}" : "nothing new";
+            FollowRows.Add(new FollowRow { Of = f, Title = f.Title, Detail = kind.Trim() + " · " + news });
+        }
+    }
+
+    public void StopFollowing(FollowRow row) { saved.Follows.Remove(row.Of); Raise(nameof(Following)); FollowList(); SaveSoon(); }
+    public void LookNow() => _ = FollowAll(force: true);
+    /// <summary>A while after start and every half hour: lists not looked at for a day are looked at.</summary>
+    public void FollowDue() { followTimer.Start(); _ = FollowAll(force: false); }
+
+    /// <summary>
+    /// Reads each followed list that is due (once a day), quietly: a flat read, the list's videos and nothing more. The
+    /// videos not taken before and not there when it was followed are queued as one download, the way the list was
+    /// taken, joining its folder from last time. Never while the engine is being replaced.
+    /// </summary>
+    private async Task FollowAll(bool force)
+    {
+        if (lookingNow || Demo.On || Demo.Checking && !force || closing || Engine.YtDlp is null || saved.Follows.Count == 0) return;
+        lookingNow = true; Raise(nameof(FollowingText));
+        var cts = looking = new CancellationTokenSource();
+        var news = new List<(string Title, int Count)>();
+        try
+        {
+            foreach (var f in saved.Follows.ToArray())
+            {
+                if (closing || cts.IsCancellationRequested) break;
+                long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+                if (!force && now - f.Checked < 24 * 3600) continue;
+                while ((updating || engineBusy) && !closing) await Task.Delay(1000, cts.Token);
+                if (Engine.NeedsDeno(f.Url) && !Engine.HasDeno) continue;
+                VideoInfo read;
+                try { read = await Engine.ProbeAsync(f.Url, cts.Token); }
+                catch (EngineException) { f.Checked = now - 23 * 3600; continue; }   // tried again in an hour
+                if (!saved.Follows.Contains(f)) continue;   // stopped while it was being read
+                var taken = await Task.Run(() => Lists.Taken(f.ListId));
+                var seen = await Task.Run(() => Lists.Taken(Lists.Seen(f.ListId)));
+                var fresh = read.Entries.Select((e, i) => (e.Id, Number: i + 1)).Where(e => e.Id.Length > 0 && !taken.Contains(e.Id) && !seen.Contains(e.Id)).ToList();
+                // Already waiting in the list from an earlier look (not yet taken): not queued twice.
+                var queued = Items.Where(i => !i.Gone && i.Req.ListId == f.ListId && i.State is not (ItemState.Done or ItemState.Failed) && i.Req.Ids is not null).SelectMany(i => i.Req.Ids!).ToHashSet();
+                fresh.RemoveAll(e => queued.Contains(e.Id));
+                f.Checked = now; f.LastNew = fresh.Count;
+                if (read.Title.Length > 0) f.Title = read.Title;
+                if (fresh.Count == 0) continue;
+                await Task.Run(() => Lists.Add(Lists.Seen(f.ListId), fresh.Select(e => e.Id)));
+                string dir = Directory.Exists(f.Dir) ? f.Dir : saveDir;
+                var req = new Request
+                {
+                    Url = f.Url, Height = f.Height, Type = f.Type, Dir = dir, Subs = f.Subs, SubLang = f.SubLang, Quality = f.Quality, Names = f.Names,
+                    Playlist = true, ListId = f.ListId, Adding = true, AddTo = Lists.Folder(f.ListId, dir), Followed = true,
+                    Ids = fresh.Select(e => e.Id).ToArray(), Items = string.Join(',', fresh.Select(e => e.Number)),
+                };
+                var item = new DownloadItem { Req = req, Label = f.Label, Title = f.Title + (fresh.Count == 1 ? ": 1 new" : $": {fresh.Count} new") };
+                item.State = ItemState.Queued;
+                Add(item);
+                if (read.ThumbUrl.Length > 0 && await Thumbs.FetchAsync(read.ThumbUrl, cts.Token) is { } picture)
+                {
+                    if (item.Gone) picture.Dispose(); else { item.Thumb = picture; Thumbs.Keep(picture, item.Id); }
+                }
+                news.Add((f.Title, fresh.Count));
+                Pump();
+            }
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception) { }
+        finally
+        {
+            lookingNow = false; if (looking == cts) looking = null;
+            if (!closing) { FollowList(); SaveSoon(); }
+        }
+        if (news.Count > 0 && !closing)
+        {
+            int all = news.Sum(n => n.Count);
+            Followed?.Invoke(news.Count == 1 ? $"{all} new from {news[0].Title}" : $"{all} new from {news.Count} lists", "The Grabber is getting them");
+        }
     }
 
     // ---- keeping -------------------------------------------------------------------------------------------------
@@ -1339,6 +1728,7 @@ public sealed class MainViewModel : Observable
     /// </summary>
     public void Close()
     {
+        followTimer.Stop(); looking?.Cancel();
         // Nothing can be taken back once the app is closed: every removal becomes final first, so its cleanup is in what is saved.
         foreach (var entry in undo.ToArray()) Forget(entry);
         closing = true;
@@ -1349,6 +1739,9 @@ public sealed class MainViewModel : Observable
         SaveNow();
     }
 }
+
+/// <summary>Thrown when a queued "only the new ones" has nothing left to take: it ends as done, with nothing run.</summary>
+internal sealed class NothingLeft : Exception;
 
 /// <summary>Small pictures for the rows: fetched once, shrunk, kept on disk beside the list.</summary>
 public static class Thumbs

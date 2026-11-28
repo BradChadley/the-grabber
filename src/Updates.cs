@@ -65,6 +65,8 @@ internal static class Updates
         try
         {
             bool real = VelopackLocator.IsCurrentSet && VelopackLocator.Current.AppId == PackId;
+            // The grabber: links go with the app they open (only when they point at this very copy).
+            Browser.Unregister(AppContext.BaseDirectory);
             bool standIn = Environment.GetEnvironmentVariable("GRAB_HOME") is { Length: > 0 };
             if (!(real || standIn) || !Directory.Exists(Engine.HomeDir)) return;
             // By name, not the whole folder: someone may have pointed "Save to" inside it, and their videos are theirs.

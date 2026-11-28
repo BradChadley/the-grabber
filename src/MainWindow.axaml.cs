@@ -47,23 +47,22 @@ public partial class MainWindow : Window
             // Only links are taken: dropping an ordinary sentence leaves what is in the box alone.
             if (e.DataTransfer.TryGetText() is { Length: > 0 } text && MainViewModel.Links(text) is { Length: > 0 } links) { vm.LinkText = string.Join(' ', links); Activate(); LinkBox.Focus(); }
         });
+        vm.Followed += (title, text) => Say(title, text);
         vm.Progress += share => { lastShare = share; Hook(); Taskbar.Set(Handle, share); };
-        vm.Ended += (title, text) =>
-        {
-            // Said only when the window is not the one in front, and never during a check.
-            bool test = Environment.GetEnvironmentVariable("GRAB_NOTICE") is { Length: > 0 };   // a check asking to see the notice
-            if (((IsActive || Demo.Checking) && !test) || Demo.On || Handle == 0) return;
-            Hook();
-            // Each notice has its own number, so this one's timer cannot take down a later one.
-            int mine = Notice.Show(Handle, title, text);
-            DispatcherTimer.RunOnce(() => Notice.Hide(Handle, mine), TimeSpan.FromSeconds(12));
-        };
+        vm.Ended += Say;
         Opened += (_, _) =>
         {
             LinkBox.Focus();
             Dispatcher.UIThread.Post(() => { vm.LoadThumbs(); Program.Mark("ready"); Demo.Run(this, vm); }, DispatcherPriority.Background);
             // Well after the window is up and usable, so it costs the start nothing.
             DispatcherTimer.RunOnce(() => { vm.FreshenDaily(); vm.UpdateDaily(); }, TimeSpan.FromSeconds(4));
+            DispatcherTimer.RunOnce(vm.FollowDue, TimeSpan.FromSeconds(8));
+            // Links from the browser: the one this start was given, and any a later start hands over.
+            if (!Demo.On && !Demo.Checking)
+            {
+                if (Program.Sent is { } sent) Dispatcher.UIThread.Post(() => Receive(sent), DispatcherPriority.Background);
+                Browser.Listen(Receive);
+            }
         };
         // A newer version that is downloaded goes in as the app closes; "Restart now" also opens the app again after.
         // Only after the list has been written for the last time, and only if that worked: otherwise the version waits
@@ -160,6 +159,27 @@ public partial class MainWindow : Window
         return 0;
     }
 
+    /// <summary>A quiet notice, only when the window is not the one in front, and never during a check.</summary>
+    private void Say(string title, string text)
+    {
+        bool test = Environment.GetEnvironmentVariable("GRAB_NOTICE") is { Length: > 0 };   // a check asking to see the notice
+        if (((IsActive || Demo.Checking) && !test) || Demo.On || Handle == 0) return;
+        Hook();
+        // Each notice has its own number, so this one's timer cannot take down a later one.
+        int mine = Notice.Show(Handle, title, text);
+        DispatcherTimer.RunOnce(() => Notice.Hide(Handle, mine), TimeSpan.FromSeconds(12));
+    }
+
+    /// <summary>A link sent from the browser: into the box, to be read. The window comes forward.</summary>
+    private void Receive(string link)
+    {
+        ShowSettings(false);
+        vm.LinkText = link;
+        if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
+        Activate();
+        LinkBox.Focus(); LinkBox.CaretIndex = vm.LinkText.Length;
+    }
+
     private async Task LookAtClipboard()
     {
         if (Demo.On) return;
@@ -172,6 +192,7 @@ public partial class MainWindow : Window
         if (e.Key == Key.Escape && settingsOpen) { ShowSettings(false); e.Handled = true; }
         // While Settings is open the screen behind it takes no shortcuts: no paste into the box, no Enter to download.
         else if (settingsOpen) { if (e.Key is Key.Enter && LinkBox.IsFocused || (e.Key is Key.V or Key.Z) && e.KeyModifiers == KeyModifiers.Control) e.Handled = true; }
+        else if (SearchBox.IsFocused) { if (e.Key == Key.Escape) { if (vm.Query.Length > 0) vm.Query = ""; else LinkBox.Focus(); e.Handled = true; } }
         else if (e.Key == Key.Escape && vm.HasText) { vm.Clear(); LinkBox.Focus(); e.Handled = true; }
         else if (e.Key == Key.Enter && vm.HasInfo && LinkBox.IsFocused) { vm.Download(); e.Handled = true; }
         // Ctrl+Z belongs to the link box while there is text being worked on in it; otherwise it takes back the last
@@ -258,8 +279,106 @@ public partial class MainWindow : Window
     private void FirstClick(object? sender, RoutedEventArgs e) { if ((sender as Control)?.DataContext is DownloadItem item) vm.First(item); }
     private void SecondClick(object? sender, RoutedEventArgs e) { if ((sender as Control)?.DataContext is DownloadItem item) vm.Second(item); }
     private void RemoveClick(object? sender, RoutedEventArgs e) { if ((sender as Control)?.DataContext is DownloadItem item) vm.Remove(item); }
-    private void CopyLinkClick(object? sender, RoutedEventArgs e) { if ((sender as Control)?.DataContext is DownloadItem item && Clipboard is { } clipboard) _ = clipboard.SetTextAsync(item.Req.Url); }
+    private void StartNextClick(object? sender, RoutedEventArgs e) { if ((sender as Control)?.DataContext is DownloadItem item) vm.StartNext(item); }
+    private void SeenClick(object? sender, RoutedEventArgs e) => vm.ShowSeen();
+
+    // ---- a row's menu --------------------------------------------------------------------------------------------
+
+    /// <summary>Right-click on a row: what can be done with it, by its state.</summary>
+    private void RowMenu(object? sender, ContextRequestedEventArgs e)
+    {
+        if (sender is not Control row || row.DataContext is not DownloadItem item || item.Gone) return;
+        e.Handled = true;
+        var menu = new MenuFlyout { Placement = PlacementMode.Pointer };
+        void Add(string text, Action act) { var entry = new MenuItem { Header = text }; entry.Click += (_, _) => act(); menu.Items.Add(entry); }
+        bool any = false;
+        if (MainViewModel.FileOf(item) is { } file) { Add("Copy the file", () => CopyFile(file)); any = true; }
+        if (MainViewModel.Links(item.Req.Url).Length == 1)
+        {
+            Add("Copy the link", () => { if (Clipboard is { } clipboard) _ = clipboard.SetTextAsync(item.Req.Url); });
+            Add("Open the page", () => vm.OpenPage(item));
+            any = true;
+        }
+        if (item.State == ItemState.Done) { Add(item.ShowOpen ? "Open the folder" : "Show in folder", () => { if (item.ShowOpen) vm.First(item); else vm.ShowInFolder(item); }); any = true; }
+        if (item.State == ItemState.Queued && item.CanJump) { Add("Start next", () => vm.StartNext(item)); any = true; }
+        if (item.State == ItemState.Queued) { Add("Move to the back of the line", () => vm.StartLast(item)); any = true; }
+        if (any) menu.Items.Add(new Separator());
+        if (item.State is ItemState.Done or ItemState.Failed && MainViewModel.Links(item.Req.Url).Length == 1) Add("Get it again", () => { vm.GetAgain(item); LinkBox.Focus(); Scroller.Offset = default; });
+        Add(item.State is ItemState.Done or ItemState.Failed ? "Clear from the list" : "Cancel", () => vm.Remove(item));
+        menu.ShowAt(row, true);
+    }
+
+    /// <summary>The finished file onto the clipboard, as a file: pasting it in a folder or a chat puts the file there.</summary>
+    private async void CopyFile(string path)
+    {
+        if (Clipboard is not { } clipboard || await StorageProvider.TryGetFileFromPathAsync(path) is not { } file) return;
+        await clipboard.SetFilesAsync([file]);
+    }
+
+    // ---- dragging a row: a finished one out as its file, a waiting one along the line ------------------------------
+
+    private PointerPressedEventArgs? pressed;
+    private DownloadItem? held;
+    private Point pressedAt;
+    private bool dragging;
+
+    private void RowPressed(object? sender, PointerPressedEventArgs e)
+    {
+        if (sender is not Control row || row.DataContext is not DownloadItem item || !e.GetCurrentPoint(row).Properties.IsLeftButtonPressed) return;
+        if (item.State is not (ItemState.Done or ItemState.Queued)) return;
+        pressed = e; held = item; pressedAt = e.GetPosition(this); dragging = false;
+    }
+
+    private async void RowMoved(object? sender, PointerEventArgs e)
+    {
+        if (pressed is not { } start || held is not { } item || sender is not Control row) return;
+        var at = e.GetPosition(this);
+        if (!dragging && Math.Abs(at.X - pressedAt.X) + Math.Abs(at.Y - pressedAt.Y) < 8) return;
+        if (item.State == ItemState.Done)
+        {
+            // Out of the app: the file itself, to the desktop, a folder, a chat. Copied, never moved away from where it is.
+            pressed = null; held = null;
+            if (MainViewModel.FileOf(item) is not { } path || await StorageProvider.TryGetFileFromPathAsync(path) is not { } file) return;
+            var data = new DataTransfer();
+            data.Add(DataTransferItem.CreateFile(file));
+            try { await DragDrop.DoDragDropAsync(start, data, DragDropEffects.Copy); }
+            catch (Exception x) when (x is InvalidOperationException or System.Runtime.InteropServices.COMException) { }
+            return;
+        }
+        if (item.State != ItemState.Queued) { pressed = null; held = null; return; }
+        // Along the line: the waiting row under the pointer gives up its place.
+        if (!dragging) { dragging = true; e.Pointer.Capture(row); row.Classes.Add("lifted"); }
+        if (this.InputHitTest(at) is Visual over && over.FindAncestorOfType<Border>(includeSelf: true) is { } hit)
+            for (Visual? v = hit; v is not null; v = v.GetVisualParent())
+                if (v is Border { DataContext: DownloadItem onto } b && b.Classes.Contains("item")) { if (onto != item && onto.State == ItemState.Queued) vm.MoveQueued(item, onto); break; }
+    }
+
+    private void RowReleased(object? sender, PointerReleasedEventArgs e) => EndRowDrag(sender);
+    private void RowLost(object? sender, PointerCaptureLostEventArgs e) => EndRowDrag(sender);
+    private void EndRowDrag(object? sender)
+    {
+        if (sender is Control row) row.Classes.Remove("lifted");
+        if (dragging) vm.SaveSoon();
+        pressed = null; held = null; dragging = false;
+    }
     private void OpenSaveDirClick(object? sender, RoutedEventArgs e) => vm.OpenSaveDir();
+    private void OpenSoundDirClick(object? sender, RoutedEventArgs e) => vm.OpenSoundDir();
+    private async void ChangeVideoDirClick(object? sender, RoutedEventArgs e) { if (await PickFolder(vm.SaveDir, "Where should videos go?") is { } path) vm.SaveDir = path; }
+    private async void ChangeSoundDirClick(object? sender, RoutedEventArgs e) { if (await PickFolder(vm.SoundDir.Length > 0 ? vm.SoundDir : vm.SaveDir, "Where should sound go?") is { } path) vm.SoundDir = path; }
+    private void BrowserClick(object? sender, RoutedEventArgs e) => vm.SetUpBrowser();
+    private void FollowsClick(object? sender, RoutedEventArgs e) => vm.ShowFollows = !vm.ShowFollows;
+    private void StopFollowClick(object? sender, RoutedEventArgs e) { if ((sender as Control)?.DataContext is FollowRow row) vm.StopFollowing(row); }
+    private void LookNowClick(object? sender, RoutedEventArgs e) => vm.LookNow();
+    private void Menu(object? sender, IEnumerable<(string Label, Action Act)> options)
+    {
+        if (sender is not Control anchor) return;
+        var menu = new MenuFlyout { Placement = PlacementMode.BottomEdgeAlignedRight };
+        foreach (var (label, act) in options) { var entry = new MenuItem { Header = label }; entry.Click += (_, _) => act(); menu.Items.Add(entry); }
+        menu.ShowAt(anchor);
+    }
+    private void NamesClick(object? sender, RoutedEventArgs e) => Menu(sender, MainViewModel.NamesOptions.Select(o => (o.Label, (Action)(() => vm.SetNames(o.Value)))));
+    private void QualityClick(object? sender, RoutedEventArgs e) => Menu(sender, MainViewModel.QualityOptions.Select(o => (o.Label, (Action)(() => vm.SetQuality(o.Value)))));
+    private void SubLangClick(object? sender, RoutedEventArgs e) => Menu(sender, vm.SubOptions.Select(o => (o.Label, (Action)(() => vm.SetSubLang(o.Code)))));
     private bool settingsOpen;
     private void SettingsClick(object? sender, RoutedEventArgs e) => ShowSettings(!settingsOpen);
     private void ScrimPressed(object? sender, PointerPressedEventArgs e) { ShowSettings(false); e.Handled = true; }
@@ -290,11 +409,13 @@ public partial class MainWindow : Window
     private async void UpdateEngineClick(object? sender, RoutedEventArgs e) => await vm.UpdateEngine();
     private async void AppClick(object? sender, RoutedEventArgs e) => await vm.AppAction();
 
-    private async void ChangeDirClick(object? sender, RoutedEventArgs e)
+    /// <summary>The card's Change: the folder for the kind of file the chosen tile makes.</summary>
+    private async void ChangeDirClick(object? sender, RoutedEventArgs e) { if (await PickFolder(vm.CardDir, "Where should this go?") is { } path) vm.SetCardDir(path); }
+    private async Task<string?> PickFolder(string from, string title)
     {
-        var start = await StorageProvider.TryGetFolderFromPathAsync(vm.SaveDir);
-        var picked = await StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions { Title = "Where should downloads go?", AllowMultiple = false, SuggestedStartLocation = start });
-        if (picked.FirstOrDefault()?.TryGetLocalPath() is { Length: > 0 } path) vm.SaveDir = path;
+        var start = await StorageProvider.TryGetFolderFromPathAsync(from);
+        var picked = await StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions { Title = title, AllowMultiple = false, SuggestedStartLocation = start });
+        return picked.FirstOrDefault()?.TryGetLocalPath() is { Length: > 0 } path ? path : null;
     }
 
     private void TypeClick(object? sender, RoutedEventArgs e)
@@ -341,7 +462,32 @@ internal static class Demo
         }
         var watch = System.Diagnostics.Stopwatch.StartNew();
         if (Environment.GetEnvironmentVariable("GRAB_DIR") is { Length: > 0 } dir) vm.SaveDir = dir;
-        vm.LinkText = link;
+        if (Environment.GetEnvironmentVariable("GRAB_SOUNDDIR") is { Length: > 0 } soundDir) { Directory.CreateDirectory(soundDir); vm.SoundDir = soundDir; Note($"sound to | {vm.SoundDirText}"); }
+        if (Environment.GetEnvironmentVariable("GRAB_NAMES") is { Length: > 0 } names) { vm.SetNames(names); Note($"names | {vm.NamesText} | {vm.NamesExample}"); }
+        string? act0 = Environment.GetEnvironmentVariable("GRAB_ACT");
+        if (act0 == "pipe")
+        try
+        {
+            // The browser's hand-over: a grabber: link given to a second start reaches this one over the pipe.
+            Browser.Listen(l => { vm.LinkText = l; Note($"pipe | arrived {watch.ElapsedMilliseconds} ms | {l}"); });
+            await Task.Delay(500);
+            var psi = new System.Diagnostics.ProcessStartInfo(Environment.ProcessPath!, "grabber:" + Uri.EscapeDataString(link)) { UseShellExecute = false };
+            psi.Environment["GRAB_SENDTEST"] = "1";
+            using (var second = System.Diagnostics.Process.Start(psi))
+                if (second is not null)
+                {
+                    using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+                    try { await second.WaitForExitAsync(limit.Token); Note($"pipe | second start ended with {second.ExitCode} after {watch.ElapsedMilliseconds} ms"); }
+                    catch (OperationCanceledException) { second.Kill(); Note("pipe | second start did not end"); }
+                }
+            while (vm.LinkText != link && watch.Elapsed < TimeSpan.FromSeconds(20)) await Task.Delay(25);
+            Note($"pipe | box has the link: {vm.LinkText == link} | parsed back: {Browser.LinkIn("grabber:" + Uri.EscapeDataString(link)) == link} | junk refused: {Browser.LinkIn("grabber:javascript%3Aalert(1)") is null}");
+            bool made = Browser.Register(); bool points = Browser.Registered;
+            Browser.Unregister(AppContext.BaseDirectory);
+            Note($"link handler (check's own key) | made {made} | points here {points} | removed {!Browser.Registered} | listener trouble: {Browser.LastError ?? "none"}");
+        }
+        catch (Exception e) { Note("pipe check failed: " + e); window.Close(); return; }
+        else vm.LinkText = link;
         while (!vm.HasInfo && !vm.HasError && watch.Elapsed < TimeSpan.FromSeconds(120)) await Task.Delay(25);
         // GRAB_GET=1: when a part of the engine is missing, take the "Get it" offer, as a person would.
         if (vm.HasError && vm.CanGet && Environment.GetEnvironmentVariable("GRAB_GET") is { Length: > 0 })
@@ -366,8 +512,35 @@ internal static class Demo
             Note($"undid the clear | went to the box {text} | text back {vm.LinkText == link} | card {vm.HasInfo} | can undo {vm.CanUndo}");
             if (!vm.HasInfo) { window.Close(); return; }
         }
-        if (Environment.GetEnvironmentVariable("GRAB_TYPE") is { Length: > 0 } type && Array.IndexOf(vm.TypeOptions, vm.TypeOptions.FirstOrDefault(o => o.Contains(type, StringComparison.OrdinalIgnoreCase))) is >= 0 and var option) { vm.SetType(option); Note($"type {vm.TypeText}"); }
         if (Environment.GetEnvironmentVariable("GRAB_PICK") is { Length: > 0 } pick && vm.Choices.FirstOrDefault(c => c.Label == pick) is { } choice) vm.Pick(choice);
+        if (Environment.GetEnvironmentVariable("GRAB_TYPE") is { Length: > 0 } type && Array.IndexOf(vm.TypeOptions, vm.TypeOptions.FirstOrDefault(o => o.Contains(type, StringComparison.OrdinalIgnoreCase))) is >= 0 and var option) { vm.SetType(option); Note($"type {vm.TypeText}"); }
+        if (Environment.GetEnvironmentVariable("GRAB_QUALITY") is { Length: > 0 } quality) { vm.SetQuality(quality); Note($"quality | shown {vm.ShowQuality} | {vm.QualityText}"); }
+        if (Environment.GetEnvironmentVariable("GRAB_SUBS") is { Length: > 0 } lang)
+        {
+            Note($"subtitles offered | {string.Join(", ", vm.SubOptions.Select(o => o.Code + "=" + o.Label))} | picked first {vm.SubText}");
+            if ((vm.SubOptions.FirstOrDefault(o => o.Code == lang).Code ?? vm.SubOptions.FirstOrDefault(o => o.Code.StartsWith(lang, StringComparison.Ordinal)).Code) is { } code) vm.SetSubLang(code);
+            vm.Subs = true; Note($"subtitles | {vm.SubText} | shown {vm.ShowSubs}");
+        }
+        if (act0 == "pipe") { Note($"card | {vm.Title}"); window.Close(); return; }
+        if (act0 == "follow")
+        {
+            // Follow the list, then make it look as if its last video had just come out: Look now must queue it, alone.
+            vm.Following = true; await Task.Delay(800);
+            Note($"followed | {vm.Following} | {vm.FollowingText}");
+            var last = vm.Entries[^1];
+            Lists.Forget(Lists.Seen(vm.ListIdForCheck!), last.Id);
+            vm.Clear();
+            var look = System.Diagnostics.Stopwatch.StartNew();
+            vm.LookNow();
+            while (vm.Items.Count == 0 && look.Elapsed < TimeSpan.FromSeconds(60)) await Task.Delay(50);
+            Note($"looked {look.ElapsedMilliseconds} ms | rows {vm.Items.Count} | {string.Join(" || ", vm.Items.Select(i => i.Title + " | " + i.Req.Ids?.Length + " id(s) | " + i.Meta))}");
+            while (vm.Items.Any(i => i.State is not (ItemState.Done or ItemState.Failed)) && look.Elapsed < TimeSpan.FromSeconds(300)) await Task.Delay(100);
+            foreach (var item in vm.Items) Note($"{item.State} | {item.Title} | {item.Word}{item.Meta} | {item.File}");
+            vm.LookNow(); await Task.Delay(500);
+            while (vm.FollowingText == "Looking now" && look.Elapsed < TimeSpan.FromSeconds(360)) await Task.Delay(100);
+            Note($"looked again | rows {vm.Items.Count} | {vm.FollowingText}");
+            window.Close(); return;
+        }
         Note($"chosen | {string.Join(", ", vm.Choices.Select(c => (c.IsOn ? "*" : "") + c.Label + " " + c.Sub))} | {vm.GoNote}");
         // GRAB_TRIM=1 takes the middle half; "0.4,0.45" takes that share of the video.
         if (Environment.GetEnvironmentVariable("GRAB_TRIM") is { Length: > 0 } trim)
@@ -391,6 +564,15 @@ internal static class Demo
         if (Environment.GetEnvironmentVariable("GRAB_RATE") is { Length: > 0 } rate) { vm.SetRate(rate); Note($"speed limit | {vm.RateText}"); }
         if (Environment.GetEnvironmentVariable("GRAB_SPONSORS") is { Length: > 0 }) vm.Sponsors = true;
         vm.Download(); watch.Restart();
+        if (act0 == "queue" && vm.Items.Count > 2)
+        {
+            Note("lined up | " + string.Join(" || ", vm.Items.Select(i => i.Title + ": " + i.Meta + (i.CanJump ? " (can jump)" : ""))));
+            var jump = vm.Items[0]; vm.StartNext(jump);
+            Note($"started next: {jump.Title} | " + string.Join(" || ", vm.Items.Select(i => i.Title + ": " + i.Meta)));
+            var order = new List<string>();
+            async void Watch() { while (order.Count < vm.Items.Count && watch.Elapsed < TimeSpan.FromSeconds(600)) { foreach (var i in vm.Items) if (i.State == ItemState.Running && !order.Contains(i.Req.Url)) order.Add(i.Req.Url); await Task.Delay(50); } Note("started in this order: " + string.Join(" , ", order)); }
+            Watch();
+        }
         if (vm.Items.Count > 0 && vm.Items[0].Req is { IsPart: true } asked) Note($"part | taken whole and cut here: {asked.Whole} | cut share {asked.CutShare:0.00}");
         bool first = true, snapped = false;
         var every = System.Diagnostics.Stopwatch.StartNew();
@@ -441,6 +623,14 @@ internal static class Demo
             }
         }
         foreach (var item in vm.Items) Note($"{item.State} {watch.ElapsedMilliseconds} ms | {item.Title} | {item.Word}{item.Meta} | {item.File}");
+        if (act == "seen")
+        {
+            // The same link again: the card has to say it was taken, and where.
+            vm.LinkText = link; var again = System.Diagnostics.Stopwatch.StartNew();
+            while (!vm.HasInfo && !vm.HasError && again.Elapsed < TimeSpan.FromSeconds(120)) await Task.Delay(25);
+            Note($"read again | seen {vm.HasSeen} | {vm.SeenText} | file there {vm.SeenThere}");
+            await Task.Delay(900); Snap("seen");
+        }
         // GRAB_ACT=clearall: clear the finished rows, let the undo run out (2 s here), and see the files are still there.
         if (act == "clearall")
         {
@@ -540,7 +730,14 @@ internal static class Demo
         if (State is null) return;
         var info = new VideoInfo { Url = "https://www.youtube.com/watch?v=k3Xample", Title = "Building a cabin in the woods, start to finish", By = "Northline Outdoors", Duration = 1541, Site = "Youtube", HasSubs = true, AudioBytes = 24L << 20 };
         info.Video.AddRange([(2160, 1900L << 20, Kinds.Vp9, true, 30, false), (1080, 507L << 20, Kinds.Avc, true, 30, false), (720, 190L << 20, Kinds.Avc, true, 30, false), (480, 90L << 20, Kinds.Avc, true, 30, false)]);
-        if (State is "link" or "more" or "going" or "settings" or "undo" or "cleared" or "restored" or "hover") { vm.LinkText = info.Url; vm.Show(info, null); }
+        info.VideoKey = "Youtube-k3Xample";
+        info.SubLangs.AddRange([("en", "English", false), ("es", "Spanish", false), ("de", "German", true)]);
+        if (State is "link" or "more" or "going" or "settings" or "undo" or "cleared" or "restored" or "hover" or "queue" or "search" or "following" or "seen" or "audio" or "subs") { vm.LinkText = info.Url; vm.Show(info, null); }
+        if (State is "queue" or "search") { vm.DemoRows(); vm.DemoMore(State); }
+        if (State == "following") { vm.DemoRows(); vm.DemoEngine(); vm.DemoMore(State); window.ShowSettings(true); }
+        if (State == "seen") { vm.DemoRows(); vm.Items[0].File = null; vm.Items[0].Bytes = 412L << 20; vm.Items[0].State = ItemState.Done; vm.LinkText = info.Url; vm.Show(info, null); }
+        if (State == "subs") { vm.More = true; vm.Subs = true; vm.SetSubLang("es"); }
+        if (State == "audio") { vm.Pick(vm.Choices[^1]); vm.SetQuality("320K"); vm.More = true; }
         if (State == "more") { vm.More = true; vm.TrimLo = 0.18; vm.TrimHi = 0.66; }
         if (State == "going") vm.DemoRows();
         if (State == "undo") { vm.DemoRows(); vm.Remove(vm.Items[1]); }
@@ -555,6 +752,7 @@ internal static class Demo
             for (int i = 0; i < names.Length; i++) list.Entries.Add(("id" + i, names[i], 600 + i * 137));
             list.ListId = "Youtube-k3Xample";
             vm.LinkText = list.Url; vm.Show(list, null);
+            vm.Following = true;
             vm.Picking = true; vm.Toggle(vm.Entries[2]); vm.Toggle(vm.Entries[6]);
         }
         if (State == "hover") { vm.DemoRows(); Hover(window); return; }

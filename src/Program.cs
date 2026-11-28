@@ -18,7 +18,12 @@ internal static class Program
         // (A check runs on scratch data beside the real app, so it does not count as the one.)
         bool real = !Demo.On && !Demo.Checking;
         using var one = new Mutex(true, "Local\\TheGrabber-" + (Demo.On ? "demo" : Demo.Checking ? "check" : "app"), out bool mine);
-        if (!mine && real) { Native.ShowExisting("The Grabber"); return 0; }
+        // A link sent from the browser ("Grab it"): handed to the open app if there is one, else read once this one is up.
+        string? sent = args.Length == 0 ? null : args.Select(Browser.LinkIn).FirstOrDefault(l => l is not null);
+        // A check of the hand-over: this start only passes its link to the check that started it.
+        if (Demo.Checking && Environment.GetEnvironmentVariable("GRAB_SENDTEST") is { Length: > 0 }) return sent is not null && Browser.Send(sent) ? 0 : 3;
+        if (!mine && real) { if (sent is not null) Browser.Send(sent); Native.ShowExisting("The Grabber"); return 0; }
+        Sent = sent;
         Reveal.Still = !Native.AnimationsOn();
         // Drawn on the processor unless asked otherwise: for a window this small it is as smooth, opens sooner,
         // and leaves the graphics card's libraries (tens of MB) out of memory.
@@ -28,6 +33,9 @@ internal static class Program
             .With(new Win32PlatformOptions { RenderingMode = modes })
             .StartWithClassicDesktopLifetime(args);
     }
+
+    /// <summary>The link this start was given by the browser, for the window to put in its box.</summary>
+    public static string? Sent;
 
     /// <summary>With GRAB_TIMING set to a file, notes how long after the process began each stage was reached.</summary>
     public static void Mark(string stage)

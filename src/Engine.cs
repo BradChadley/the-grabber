@@ -18,6 +18,18 @@ public sealed class Request
     /// <summary>Video: "mp4", "webm" (the smallest file) or "orig". Sound: "mp3", "m4a" or "orig".</summary>
     public string Type { get; set; } = "mp4";
     public bool Subs { get; set; }
+    /// <summary>The subtitles language, by its code ("en" means any kind of English).</summary>
+    public string SubLang { get; set; } = "en";
+    /// <summary>MP3's quality: "0" for the best variable one, or a bitrate ("320K").</summary>
+    public string Quality { get; set; } = "0";
+    /// <summary>How the file is named: "title", "channel" or "date".</summary>
+    public string Names { get; set; } = "title";
+    /// <summary>SubLang is one exact track of this video (read ahead), not a language to look for in each of a list.</summary>
+    public bool SubExact { get; set; }
+    /// <summary>The video's own id with its site ("Youtube-abc123"), for telling a link taken before.</summary>
+    public string? VideoKey { get; set; }
+    /// <summary>A followed list's new videos, queued by the app itself.</summary>
+    public bool Followed { get; set; }
     public bool Sponsors { get; set; }
     public double Start { get; set; }
     /// <summary>0 = to the end.</summary>
@@ -60,6 +72,10 @@ public sealed class VideoInfo
     public string Url = "", Title = "", By = "", ThumbUrl = "", Site = "";
     public double Duration;
     public bool IsPlaylist, HasSubs, SignIn;
+    /// <summary>The video's own id with its site ("Youtube-abc123").</summary>
+    public string? VideoKey;
+    /// <summary>The subtitles this video has: the site's own first, then a few of those made by machine (Auto).</summary>
+    public readonly List<(string Code, string Name, bool Auto)> SubLangs = [];
     /// <summary>The link is a plain file that is neither video nor sound (a program, a zip, a document).</summary>
     public bool NotMedia;
     /// <summary>The videos of a playlist, in order, for picking some of them.</summary>
@@ -233,6 +249,23 @@ public static class Engine
             return live.Count > 0;
         }
     }
+    /// <summary>
+    /// Nothing is ever written into an engine folder that is a link to somewhere else, or that sits in a linked folder
+    /// of the app's own: that would reach tools the app does not own. Checked by every install before it touches
+    /// anything. Only the app's own folders are looked at (the engine folder up to its home folder): a user profile that
+    /// lives on another drive is the user's business.
+    /// </summary>
+    private static void MustBeOwnFolder()
+    {
+        try
+        {
+            string top = Path.GetFullPath(HomeDir).TrimEnd('\\');
+            for (var d = new DirectoryInfo(Path.GetFullPath(BinDir)); d is not null && d.FullName.TrimEnd('\\').Length >= top.Length; d = d.Parent)
+                if (d.Exists && (d.Attributes.HasFlag(FileAttributes.ReparsePoint) || d.LinkTarget is not null))
+                    throw new IOException("The engine folder is a link to somewhere else, so nothing was put in it.");
+        }
+        catch (Exception e) when (e is UnauthorizedAccessException or ArgumentException) { throw new IOException("The engine folder could not be checked, so nothing was put in it."); }
+    }
     private static void MustBeQuiet(string what) { if (AnyRunning()) throw new IOException(what + " is in use, so it was left as it is for now."); }
     public static string? DenoPath { get { Look(); return deno; } }
     public static string? FfmpegPath { get { Look(); return ffmpegDir is null ? null : Path.Combine(ffmpegDir, "ffmpeg.exe"); } }
@@ -390,7 +423,9 @@ public static class Engine
             }
             return info;
         }
-        info.HasSubs = HasEnglish(root, "subtitles") || HasEnglish(root, "automatic_captions");
+        info.VideoKey = Str(root, "id") is { Length: > 0 } vid ? (Str(root, "extractor_key") ?? "") + "-" + vid : null;
+        ReadSubs(root, info);
+        info.HasSubs = info.SubLangs.Count > 0;
         if (root.TryGetProperty("formats", out var formats) && formats.ValueKind == JsonValueKind.Array)
             foreach (var f in formats.EnumerateArray())
             {
@@ -412,11 +447,46 @@ public static class Engine
         return info;
     }
 
-    private static bool HasEnglish(JsonElement root, string name)
+    /// <summary>Machine-made subtitles worth offering: YouTube translates into about 150 languages, so only the common ones.</summary>
+    private static readonly string[] Common = ["en", "es", "fr", "de", "pt", "it", "nl", "pl", "ru", "tr", "ar", "hi", "ja", "ko", "zh-Hans", "zh-Hant"];
+
+    /// <summary>
+    /// The site's own subtitles, every one, then the machine-made track in the video's own language and the common
+    /// languages machine-made. Live chat is not subtitles.
+    /// </summary>
+    private static void ReadSubs(JsonElement root, VideoInfo info)
     {
-        if (!root.TryGetProperty(name, out var subs) || subs.ValueKind != JsonValueKind.Object) return false;
-        foreach (var lang in subs.EnumerateObject()) if (lang.Name == "en" || lang.Name.StartsWith("en-", StringComparison.Ordinal)) return true;
-        return false;
+        // Each kind of file of a track carries its name, though not always the first (YouTube's machine-made ones).
+        static string Name(JsonProperty lang)
+        {
+            if (lang.Value.ValueKind == JsonValueKind.Array)
+                foreach (var kind in lang.Value.EnumerateArray()) if (Str(kind, "name") is { Length: > 0 } n) return n;
+            return lang.Name;
+        }
+        var own = new List<(string Code, string Name, bool Auto)>();
+        if (root.TryGetProperty("subtitles", out var subs) && subs.ValueKind == JsonValueKind.Object)
+            foreach (var lang in subs.EnumerateObject())
+                if (!lang.Name.StartsWith("live_chat", StringComparison.Ordinal) && lang.Name.Length > 0) own.Add((lang.Name, Name(lang), false));
+        info.SubLangs.AddRange(own.OrderBy(o => o.Name, StringComparer.CurrentCultureIgnoreCase));
+        if (!root.TryGetProperty("automatic_captions", out var auto) || auto.ValueKind != JsonValueKind.Object) return;
+        var made = new List<(string Code, string Name, bool Auto)>();
+        string? orig = null;
+        foreach (var lang in auto.EnumerateObject())
+        {
+            string code = lang.Name;
+            bool first = code.EndsWith("-orig", StringComparison.Ordinal);
+            if (!first && Array.IndexOf(Common, code) < 0) continue;
+            // A language the site has its own subtitles in needs no machine-made one beside it.
+            string bare = first ? code[..^5] : code;
+            if (own.Any(o => o.Code == bare || o.Code.StartsWith(bare + "-", StringComparison.Ordinal))) continue;
+            string name = Name(lang);
+            if (first) { orig = bare; name = name.Replace(" (Original)", "", StringComparison.Ordinal); }
+            made.Add((code, name, true));
+        }
+        // The video's own language is the same track as its plain machine-made one: offered once, as the original.
+        if (orig is not null) made.RemoveAll(m => m.Code == orig);
+        // The video's own language first, then the rest in the order of the common list.
+        info.SubLangs.AddRange(made.OrderBy(m => m.Code.EndsWith("-orig", StringComparison.Ordinal) ? -1 : Array.IndexOf(Common, m.Code)));
     }
     private static string? Str(JsonElement e, string name) => e.ValueKind == JsonValueKind.Object && e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
     private static double Num(JsonElement e, string name) => e.ValueKind == JsonValueKind.Object && e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.Number ? v.GetDouble() : 0;
@@ -439,6 +509,17 @@ public static class Engine
     /// <summary>The most a download may take of the line, as yt-dlp writes it ("5M" is 5 MB a second); "" for no limit.</summary>
     public static string RateLimit = "";
 
+    /// <summary>
+    /// The file's own name, after a list's place number: the title alone, the channel first, or the day it came out
+    /// first. Either is left out, with its dash, when the site does not say it.
+    /// </summary>
+    public static string NameFor(string names) => names switch
+    {
+        "channel" => "%(channel,uploader,creator&{} - |).80B%(title).160B.%(ext)s",
+        "date" => "%(upload_date>%Y-%m-%d&{} - |)s%(title).170B.%(ext)s",
+        _ => "%(title).180B.%(ext)s",
+    };
+
     /// <summary>The command line for a download. <paramref name="cookies"/> is a private copy of the cookies file, if one was made; delete it when the run ends.</summary>
     public static List<string> DownloadArgs(Request r, string stage, bool useInfo, out string? cookies)
     {
@@ -457,7 +538,7 @@ public static class Engine
             // One name for everything: a lone video is "Title.mp4"; inside a list each gets its place in the list first
             // ("3 - Title.mp4"), which keeps the order and keeps two videos with one title apart. Whether a link is a
             // list is not always known ahead (links queued unread), so the name works either way.
-            "-o", "%(playlist_index&{} - |)s%(title).180B.%(ext)s",
+            "-o", "%(playlist_index&{} - |)s" + NameFor(r.Names),
         };
         if (r.SignIn) a.AddRange(CookieArgs(out cookies));
         if (RateLimit.Length > 0) a.AddRange(["--limit-rate", RateLimit]);
@@ -471,8 +552,10 @@ public static class Engine
         a.AddRange(["--match-filters", only]);
         if (r.Height == 0)
         {
-            a.AddRange(["-x", "-f", r.Type == "m4a" ? "ba[ext=m4a]/ba/b" : "ba/b"]);
-            if (r.Type != "orig") a.AddRange(["--audio-format", r.Type, "--audio-quality", "0", "--embed-thumbnail", "--embed-metadata"]);
+            a.AddRange(["-x", "-f", r.Type switch { "m4a" => "ba[ext=m4a]/ba/b", "opus" => "ba[acodec^=opus]/ba/b", _ => "ba/b" }]);
+            // MP3 at the best variable quality, or at the bitrate asked for. The others are taken as the site has them.
+            string quality = r.Type == "mp3" && r.Quality is { Length: > 1 } q && q.EndsWith('K') && int.TryParse(q[..^1], out int kbps) && kbps is >= 32 and <= 320 ? q : "0";
+            if (r.Type != "orig") a.AddRange(["--audio-format", r.Type, "--audio-quality", quality, "--embed-thumbnail", "--embed-metadata"]);
         }
         else
         {
@@ -494,7 +577,9 @@ public static class Engine
             // asking for one where it cannot go fails the whole download.)
             a.AddRange(["--embed-metadata", "--embed-chapters"]);
             if (r.Type == "mp4") a.Add("--embed-thumbnail");
-            if (r.Subs) a.AddRange(["--embed-subs", "--write-subs", "--write-auto-subs", "--sub-langs", "en.*,en"]);
+            // --embed-subs fetches the subtitles itself and deletes them once they are inside. Asking for --write-subs
+            // as well would keep them as loose files beside the video (and make a one-file download look like several).
+            if (r.Subs) a.AddRange(["--embed-subs", "--write-auto-subs", "--sub-langs", SubPattern(r)]);
             // A WebM holds only one kind of subtitles (WebVTT); any other kind would be left out without a word.
             if (r.Subs && r.Type == "webm") a.AddRange(["--sub-format", "vtt/best", "--convert-subs", "vtt"]);
         }
@@ -522,6 +607,18 @@ public static class Engine
         if (useInfo && r.InfoFile is not null) a.AddRange(["--load-info-json", r.InfoFile]);
         else a.AddRange(["--", r.Url]);
         return a;
+    }
+
+    /// <summary>
+    /// Which subtitles to take, as yt-dlp's list of patterns. One video read ahead: the very track picked. A list or a
+    /// link queued unread: the language in any of its kinds ("es", "es-419", the machine-made one).
+    /// </summary>
+    public static string SubPattern(Request r)
+    {
+        string code = r.SubLang is { Length: > 0 } c && c.All(ch => char.IsAsciiLetterOrDigit(ch) || ch == '-') ? c : "en";
+        if (r.SubExact) return code;
+        string bare = code.EndsWith("-orig", StringComparison.Ordinal) ? code[..^5] : code.Split('-')[0];
+        return bare + ".*," + bare;
     }
 
     // ---- cutting a part out of a whole download --------------------------------------------------------------------
@@ -659,6 +756,7 @@ public static class Engine
     {
         lock (installs) return installing is { IsCompleted: false } ? installing : installing = Task.Run(async () =>
         {
+            MustBeOwnFolder();
             Directory.CreateDirectory(BinDir);
             string zip = Path.Combine(BinDir, "yt-dlp.zip.part"), fresh = YtDlpDir + ".new", old = YtDlpDir + ".old";
             using (var limit = new CancellationTokenSource(TimeSpan.FromMinutes(10))) await Fetch(YtDlpDownload, zip, null, limit.Token);
@@ -692,6 +790,7 @@ public static class Engine
     {
         lock (installs) return installingFfmpeg is { IsCompleted: false } ? installingFfmpeg : installingFfmpeg = Task.Run(async () =>
         {
+            MustBeOwnFolder();
             Directory.CreateDirectory(BinDir);
             string zip = Path.Combine(BinDir, "ffmpeg.zip.part");
             string[] names = ["ffmpeg.exe", "ffprobe.exe"];
@@ -737,6 +836,7 @@ public static class Engine
     {
         lock (installs) return installingDeno is { IsCompleted: false } ? installingDeno : installingDeno = Task.Run(async () =>
         {
+            MustBeOwnFolder();
             Directory.CreateDirectory(BinDir);
             string zip = Path.Combine(BinDir, "deno.zip.part"), fresh = Path.Combine(BinDir, "deno.exe.new");
             try
@@ -904,7 +1004,7 @@ public static class Engine
     /// <paramref name="stop"/> is asked once, just before anything is made visible; after that the delivery is carried through.
     /// Returns what to open, or an error when nothing was made.
     /// </summary>
-    public static (string? File, long Bytes, string? Error) Deliver(Request r, string id, string? announced, string? listName, Func<bool> stop)
+    public static (string? File, long Bytes, string? Error) Deliver(Request r, string id, string? announced, string? listName, Func<bool> stop, List<(string From, string To)> moved)
     {
         const string nothing = "The engine finished but made no file.";
         if (!OwnsStage(r, id)) return (null, 0, nothing);
@@ -922,12 +1022,13 @@ public static class Engine
             // real folder right inside the one chosen to save to.
             if (r.Adding && r.AddTo is { } addTo && TryFolder(addTo, r.Dir) is { } there)
             {
-                foreach (string from in made) MoveFree(from, Path.Combine(there, Path.GetFileName(from)), folder: false);
+                foreach (string from in made) { string to = MoveFree(from, Path.Combine(there, Path.GetFileName(from)), folder: false); lock (moved) moved.Add((Path.GetFileName(from), to)); }
                 DeleteStage(r, id);
                 return (there, 0, null);
             }
             foreach (string junk in Directory.EnumerateFiles(stage).Where(Leftover)) TryDelete(junk);
             string home = MoveFree(stage, target, folder: true);
+            lock (moved) foreach (string from in made) moved.Add((Path.GetFileName(from), Path.Combine(home, Path.GetFileName(from))));
             try { new DirectoryInfo(home).Attributes &= ~FileAttributes.Hidden; } catch (IOException) { }
             return (home, 0, null);
         }

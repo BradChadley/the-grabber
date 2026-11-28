@@ -47,7 +47,7 @@ public sealed class DownloadItem : Observable
 {
     public string Id { get; init; } = Guid.NewGuid().ToString("N");
     public Request Req { get; init; } = new();
-    public string Label { get; init; } = "";
+    public string Label { get; set; } = "";
     public DateTime When { get; set; } = DateTime.Now;
     public string? File { get; set; }
     public long Bytes { get; set; }
@@ -69,6 +69,19 @@ public sealed class DownloadItem : Observable
     private double fraction; public double Fraction { get => fraction; set { if (Set(ref fraction, value)) Raise(nameof(Bar)); } }
     private Bitmap? thumb; public Bitmap? Thumb { get => thumb; set => Set(ref thumb, value); }
     private bool shown; public bool Shown { get => shown; set => Set(ref shown, value); }
+    /// <summary>The row fits what is typed in the list's search box (always, while it is empty).</summary>
+    private bool hit = true; public bool Hit { get => hit; set => Set(ref hit, value); }
+    /// <summary>A waiting row that is not first in line: it can be moved to the front.</summary>
+    private bool canJump; public bool CanJump { get => canJump; private set => Set(ref canJump, value); }
+    /// <summary>Its place among the waiting rows, 1 for next; 0 when it is not waiting.</summary>
+    private int line;
+    public void Line(int place)
+    {
+        line = place;
+        CanJump = place > 1;
+        if (state == ItemState.Queued && WaitNote is null) Meta = place <= 1 ? "Next in line" : $"Waiting, {Ordinal(place)} in line";
+    }
+    private static string Ordinal(int n) => n + (n % 100 is >= 11 and <= 13 ? "th" : (n % 10) switch { 1 => "st", 2 => "nd", 3 => "rd", _ => "th" });
     private string first = "", second = "";
     public string First { get => first; private set => Set(ref first, value); }
     public string Second { get => second; private set => Set(ref second, value); }
@@ -252,6 +265,7 @@ public sealed class DownloadItem : Observable
 
     public void Refresh()
     {
+        if (state != ItemState.Queued) { line = 0; CanJump = false; }
         IsActive = state is ItemState.Queued or ItemState.Running or ItemState.Finishing or ItemState.Paused;
         IsDone = state == ItemState.Done; IsFailed = state == ItemState.Failed;
         FirstLoud = state is ItemState.Done or ItemState.Failed or ItemState.Paused;
@@ -272,7 +286,7 @@ public sealed class DownloadItem : Observable
         Word = state switch { ItemState.Done => "Done", ItemState.Failed => "Did not work", _ => "" };
         switch (state)
         {
-            case ItemState.Queued: Meta = WaitNote ?? "Waiting for its turn"; break;
+            case ItemState.Queued: Meta = WaitNote ?? (line > 1 ? $"Waiting, {Ordinal(line)} in line" : "Waiting for its turn"); break;
             case ItemState.Running: if (Meta.Length == 0 || Meta.StartsWith("Waiting", StringComparison.Ordinal) || Meta.StartsWith("Paused", StringComparison.Ordinal) || Meta.StartsWith("Finishing", StringComparison.Ordinal)) Meta = "Starting"; break;
             case ItemState.Finishing: Meta = "Finishing the file"; break;
             case ItemState.Paused: Meta = Fraction > 0 ? $"Paused at {Fraction * 100:0}%" : "Paused"; break;
@@ -345,12 +359,45 @@ public sealed class SavedItem
     public Request Req { get; set; } = new();
 }
 
+/// <summary>A list or channel that is followed: what to get of each new video, and when it was last looked at.</summary>
+public sealed class Follow
+{
+    public string ListId { get; set; } = "";
+    public string Url { get; set; } = "";
+    public string Title { get; set; } = "";
+    public int Height { get; set; }
+    public string Label { get; set; } = "";
+    public string Type { get; set; } = "mp4";
+    public string Dir { get; set; } = "";
+    public bool Subs { get; set; }
+    public string SubLang { get; set; } = "en";
+    public string Quality { get; set; } = "0";
+    public string Names { get; set; } = "title";
+    /// <summary>When it was last looked at (Unix seconds), and what that look found.</summary>
+    public long Checked { get; set; }
+    public int LastNew { get; set; }
+}
+
+/// <summary>A followed list, as Settings shows it.</summary>
+public sealed class FollowRow { public Follow Of { get; init; } = new(); public string Title { get; init; } = ""; public string Detail { get; init; } = ""; }
+
 public sealed class Saved
 {
     public string? SaveDir { get; set; }
     public int Pref { get; set; } = 1080;
     public string VideoType { get; set; } = "mp4";
     public string AudioType { get; set; } = "mp3";
+    /// <summary>MP3's quality: "0" for the best variable one, or a bitrate ("320K", "192K", "128K").</summary>
+    public string Mp3Quality { get; set; } = "0";
+    /// <summary>Where sound-only files go; "" for the same folder as videos.</summary>
+    public string? SoundDir { get; set; }
+    /// <summary>How files are named: "title", "channel" (Channel - Title) or "date" (2026-11-28 - Title).</summary>
+    public string Names { get; set; } = "title";
+    /// <summary>The subtitles language picked last, by its code ("en", "es").</summary>
+    public string SubLang { get; set; } = "en";
+    public string SubName { get; set; } = "English";
+    /// <summary>Lists and channels whose new videos come in by themselves (see MainViewModel "following").</summary>
+    public List<Follow> Follows { get; set; } = [];
     public bool Subs { get; set; }
     public bool Sponsors { get; set; }
     /// <summary>Where a sign-in comes from when a site asks for one (see Engine.SignIn).</summary>
@@ -378,6 +425,7 @@ public sealed class Saved
 
 [JsonSourceGenerationOptions(WriteIndented = false)]
 [JsonSerializable(typeof(Saved))]
+[JsonSerializable(typeof(Follow))]
 internal sealed partial class SavedJson : JsonSerializerContext;
 
 /// <summary>
@@ -417,6 +465,17 @@ public static class Lists
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
     }
+
+    /// <summary>For a check: one id taken out of a list's memory, as if the list had just gained that video.</summary>
+    internal static void Forget(string listId, string id)
+    {
+        lock (one)
+            try { string file = FileFor(listId); System.IO.File.WriteAllLines(file, System.IO.File.ReadAllLines(file).Where(l => l.Trim() != id)); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+    }
+
+    /// <summary>The name under which the ids a followed list held when it was followed (and each later look) are kept.</summary>
+    public static string Seen(string listId) => "seen|" + listId;
 
     /// <summary>The folder this list's videos went to last time in this save folder, or null. (One for each save folder.)</summary>
     public static string? Folder(string? listId, string saveDir)

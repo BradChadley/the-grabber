@@ -57,15 +57,75 @@
           </Border>
           <Border Classes="row set">
             <Grid ColumnDefinitions="30,108,*,Auto">
-              <Path Classes="sym" Data="M1.6,3.4 L6.3,3.4 L7.8,5.3 L14.4,5.3 L14.4,12.8 L1.6,12.8 Z" />
-              <TextBlock Grid.Column="1" Classes="muted" Text="Save to" VerticalAlignment="Center" />
+              <Path Classes="sym" Data="M1.5,4 L10.5,4 L10.5,12 L1.5,12 Z M10.5,7 L14.5,4.6 L14.5,11.4 L10.5,9" />
+              <TextBlock Grid.Column="1" Classes="muted" Text="Videos to" VerticalAlignment="Center" />
               <TextBlock Grid.Column="2" Text="{Binding SaveDir}" VerticalAlignment="Center" TextTrimming="PathSegmentEllipsis" ToolTip.Tip="{Binding SaveDir}" />
               <StackPanel Grid.Column="3" Orientation="Horizontal" Margin="0,0,-8,0">
                 <Button Classes="link" Content="Open" Click="OpenSaveDirClick" />
-                <Button Classes="link" Content="Change" Click="ChangeDirClick" />
+                <Button Classes="link" Content="Change" Click="ChangeVideoDirClick" />
               </StackPanel>
             </Grid>
           </Border>
+          <Border Classes="row set" ToolTip.Tip="Where Audio only downloads go">
+            <Grid ColumnDefinitions="30,108,*,Auto">
+              <Path Classes="sym" Data="M6,12 L6,3 L14,1.5 L14,10.5 M6,12 A2,2 0 1 1 2,12 A2,2 0 1 1 6,12 Z M14,10.5 A2,2 0 1 1 10,10.5 A2,2 0 1 1 14,10.5 Z" />
+              <TextBlock Grid.Column="1" Classes="muted" Text="Sound to" VerticalAlignment="Center" />
+              <TextBlock Grid.Column="2" Text="{Binding SoundDirText}" VerticalAlignment="Center" TextTrimming="PathSegmentEllipsis" ToolTip.Tip="{Binding SoundDirText}" />
+              <StackPanel Grid.Column="3" Orientation="Horizontal" Margin="0,0,-8,0">
+                <Button Classes="link" Content="Open" Click="OpenSoundDirClick" />
+                <Button Classes="link" Content="Change" Click="ChangeSoundDirClick" />
+              </StackPanel>
+            </Grid>
+          </Border>
+          <Border Classes="row set">
+            <Grid ColumnDefinitions="30,108,*,Auto">
+              <Path Classes="sym" Data="M3,1.5 L10,1.5 L13,4.5 L13,14.5 L3,14.5 Z M5.5,8 L10.5,8 M5.5,11 L9,11" />
+              <TextBlock Grid.Column="1" Classes="muted" Text="File names" VerticalAlignment="Center" />
+              <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center" ClipToBounds="True">
+                <TextBlock Text="{Binding NamesText}" />
+                <TextBlock Classes="muted" Text="{Binding NamesExample}" FontSize="13" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+              </StackPanel>
+              <Button Grid.Column="3" Classes="link" Content="Change" Click="NamesClick" Margin="0,0,-8,0" />
+            </Grid>
+          </Border>
+          <Border Classes="row set" ToolTip.Tip="A bookmark for your browser's bookmarks bar: on a video page, it sends the page to The Grabber">
+            <Grid ColumnDefinitions="30,108,*,Auto">
+              <Path Classes="sym" Data="M8,1.7 A6.3,6.3 0 1 1 8,14.3 A6.3,6.3 0 1 1 8,1.7 Z M1.7,8 L14.3,8 M8,1.7 C5.5,4.5 5.5,11.5 8,14.3 M8,1.7 C10.5,4.5 10.5,11.5 8,14.3" />
+              <TextBlock Grid.Column="1" Classes="muted" Text="From browser" VerticalAlignment="Center" />
+              <TextBlock Grid.Column="2" Text="{Binding BrowserText}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+              <Button Grid.Column="3" Classes="link main" Content="Set it up" Click="BrowserClick" Margin="0,0,-8,0" />
+            </Grid>
+          </Border>
+          <Border Classes="row set" ToolTip.Tip="Lists and channels whose new videos come in by themselves. Each is looked at once a day while The Grabber is open">
+            <Grid ColumnDefinitions="30,108,*,Auto">
+              <Path Classes="sym" Data="M2,13.5 A11.5,11.5 0 0 0 13.5,2 M2,9.5 A7.5,7.5 0 0 0 9.5,2 M2,5.5 A3.5,3.5 0 0 0 5.5,2" />
+              <TextBlock Grid.Column="1" Classes="muted" Text="Following" VerticalAlignment="Center" />
+              <TextBlock Grid.Column="2" Text="{Binding FollowingText}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+              <Button Grid.Column="3" Classes="link" Content="{Binding FollowsLink}" Click="FollowsClick" IsVisible="{Binding HasFollows}" Margin="0,0,-8,0" />
+            </Grid>
+          </Border>
+          <l:Reveal IsOpen="{Binding ShowFollows}" Veil="{StaticResource Card}">
+            <StackPanel Margin="30,0,0,0">
+              <ItemsControl ItemsSource="{Binding FollowRows}">
+                <ItemsControl.ItemTemplate>
+                  <DataTemplate x:DataType="l:FollowRow">
+                    <Border Classes="row set">
+                      <Grid ColumnDefinitions="*,Auto">
+                        <StackPanel VerticalAlignment="Center">
+                          <TextBlock Text="{Binding Title}" TextTrimming="CharacterEllipsis" />
+                          <TextBlock Classes="muted" Text="{Binding Detail}" FontSize="13" TextTrimming="CharacterEllipsis" />
+                        </StackPanel>
+                        <Button Grid.Column="1" Classes="link" Content="Stop" Click="StopFollowClick" Margin="0,0,-8,0" ToolTip.Tip="Stop following (what came in stays)" />
+                      </Grid>
+                    </Border>
+                  </DataTemplate>
+                </ItemsControl.ItemTemplate>
+              </ItemsControl>
+              <Border Classes="row set">
+                <Button Classes="link main" Content="Look now" Click="LookNowClick" HorizontalAlignment="Right" Margin="0,0,-8,0" />
+              </Border>
+            </StackPanel>
+          </l:Reveal>
       </StackPanel>
     </DataTemplate>
   </Window.Resources>
@@ -151,6 +211,14 @@
                 </StackPanel>
               </Grid>
 
+              <!-- Taken before: when, how big, and where it is. Download still takes it again. -->
+              <Border BorderBrush="{StaticResource Line}" BorderThickness="0,1,0,1" Background="{StaticResource Deep}" Padding="16,4" MinHeight="46" Margin="0,0,0,16" IsVisible="{Binding HasSeen}">
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="6">
+                  <TextBlock Classes="ok" Text="{Binding SeenText}" FontSize="14" FontWeight="SemiBold" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" MaxWidth="460" />
+                  <Button Classes="link main" Content="Show in folder" Click="SeenClick" IsVisible="{Binding SeenThere}" />
+                </StackPanel>
+              </Border>
+
               <ItemsControl ItemsSource="{Binding Choices}" Margin="12,0,12,16">
                 <ItemsControl.ItemsPanel><ItemsPanelTemplate><UniformGrid Rows="1" /></ItemsPanelTemplate></ItemsControl.ItemsPanel>
                 <ItemsControl.ItemTemplate>
@@ -168,7 +236,7 @@
               <Border Classes="row">
                 <Grid ColumnDefinitions="130,*,Auto">
                   <TextBlock Classes="muted" Text="Save to" VerticalAlignment="Center" />
-                  <TextBlock Grid.Column="1" Text="{Binding SaveDir}" VerticalAlignment="Center" TextTrimming="PathSegmentEllipsis" ToolTip.Tip="{Binding SaveDir}" />
+                  <TextBlock Grid.Column="1" Text="{Binding CardDir}" VerticalAlignment="Center" TextTrimming="PathSegmentEllipsis" ToolTip.Tip="{Binding CardDir}" />
                   <Button Grid.Column="2" Classes="link" Content="Change" Click="ChangeDirClick" Margin="0,0,-8,0" />
                 </Grid>
               </Border>
@@ -178,6 +246,16 @@
                   <TextBlock Classes="muted" Text="Only new ones" VerticalAlignment="Center" />
                   <TextBlock Grid.Column="1" Text="{Binding NewText}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
                   <ToggleButton Grid.Column="2" Classes="sw" IsChecked="{Binding NewOnly}" ToolTip.Tip="Leaves out the videos of this list you have downloaded before. Remembered for this list." />
+                </Grid>
+              </Border>
+              <Border Classes="row" IsVisible="{Binding CanNewOnly}">
+                <Grid ColumnDefinitions="130,*,Auto">
+                  <TextBlock Classes="muted" Text="Follow" VerticalAlignment="Center" />
+                  <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center" ClipToBounds="True">
+                    <TextBlock Text="New videos come in by themselves" />
+                    <TextBlock Classes="muted" Text="looked at once a day" FontSize="13" VerticalAlignment="Center" />
+                  </StackPanel>
+                  <ToggleButton Grid.Column="2" Classes="sw" IsChecked="{Binding Following}" ToolTip.Tip="From now on, new videos in this list are downloaded by themselves, the way you chose here. Stop it in Settings, under Following." />
                 </Grid>
               </Border>
               <Border Classes="row" IsVisible="{Binding CanPick}">
@@ -227,8 +305,11 @@
                   <Border Classes="row" IsVisible="{Binding ShowSubs}">
                     <Grid ColumnDefinitions="130,*,Auto">
                       <TextBlock Classes="muted" Text="Subtitles" VerticalAlignment="Center" />
-                      <TextBlock Grid.Column="1" Text="English, built into the file" VerticalAlignment="Center" />
-                      <ToggleButton Grid.Column="2" Classes="sw" IsChecked="{Binding Subs}" />
+                      <TextBlock Grid.Column="1" Text="{Binding SubText}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                      <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="4">
+                        <Button Classes="link" Content="Change" Click="SubLangClick" IsVisible="{Binding CanChangeSubs}" VerticalAlignment="Center" />
+                        <ToggleButton Classes="sw" IsChecked="{Binding Subs}" VerticalAlignment="Center" />
+                      </StackPanel>
                     </Grid>
                   </Border>
                   <Border Classes="row" IsVisible="{Binding ShowSponsors}">
@@ -243,6 +324,13 @@
                       <TextBlock Classes="muted" Text="File type" VerticalAlignment="Center" />
                       <TextBlock Grid.Column="1" Text="{Binding TypeText}" VerticalAlignment="Center" />
                       <Button Grid.Column="2" Classes="link" Content="Change" Click="TypeClick" Margin="0,0,-8,0" />
+                    </Grid>
+                  </Border>
+                  <Border Classes="row" IsVisible="{Binding ShowQuality}">
+                    <Grid ColumnDefinitions="130,*,Auto">
+                      <TextBlock Classes="muted" Text="Quality" VerticalAlignment="Center" />
+                      <TextBlock Grid.Column="1" Text="{Binding QualityText}" VerticalAlignment="Center" />
+                      <Button Grid.Column="2" Classes="link" Content="Change" Click="QualityClick" Margin="0,0,-8,0" />
                     </Grid>
                   </Border>
                 </StackPanel>
@@ -278,19 +366,31 @@
             </Button>
           </StackPanel>
         </Panel>
+        <!-- Searching the list: once it is long. Every word typed has to be in the title. -->
+        <l:Reveal IsOpen="{Binding ShowSearch}">
+          <Border Classes="card find" CornerRadius="10" Width="360" Padding="14,0" Margin="0,0,0,12" HorizontalAlignment="Center">
+            <Grid ColumnDefinitions="Auto,*,Auto">
+              <Path Data="M7,2.4 A4.6,4.6 0 1 1 7,11.6 A4.6,4.6 0 1 1 7,2.4 Z M10.4,10.4 L14,14" Stroke="{StaticResource Dim}" StrokeThickness="1.4" StrokeLineCap="Round" Width="16" Height="16" VerticalAlignment="Center" />
+              <TextBox Name="SearchBox" Grid.Column="1" Text="{Binding Query}" PlaceholderText="Search the list" FontSize="14" BorderThickness="0" Padding="10,10" MinHeight="0" VerticalContentAlignment="Center" AcceptsReturn="False" />
+              <TextBlock Grid.Column="2" Classes="muted" Text="{Binding FoundText}" FontSize="13" VerticalAlignment="Center" />
+            </Grid>
+          </Border>
+        </l:Reveal>
         <Border Classes="card">
           <StackPanel>
             <ItemsControl ItemsSource="{Binding Items}" Margin="0,-1,0,0">
               <ItemsControl.ItemTemplate>
                 <DataTemplate x:DataType="l:DownloadItem">
-                  <l:Reveal IsOpen="{Binding Shown}" Veil="{StaticResource Card}">
-                    <Border BorderBrush="{StaticResource Line}" BorderThickness="0,1,0,0" Padding="16,12" Background="Transparent">
-                      <Border.ContextMenu>
-                        <ContextMenu>
-                          <MenuItem Header="Copy the link" Click="CopyLinkClick" />
-                          <MenuItem Header="Remove from this list" Click="RemoveClick" />
-                        </ContextMenu>
-                      </Border.ContextMenu>
+                  <l:Reveal Veil="{StaticResource Card}">
+                    <l:Reveal.IsOpen>
+                      <MultiBinding Converter="{x:Static BoolConverters.And}">
+                        <Binding Path="Shown" />
+                        <Binding Path="Hit" />
+                      </MultiBinding>
+                    </l:Reveal.IsOpen>
+                    <!-- Right-click for the rest; a finished row can be dragged out as its file, a waiting one up or down the line. -->
+                    <Border Classes="item" BorderBrush="{StaticResource Line}" BorderThickness="0,1,0,0" Padding="16,12" Background="Transparent"
+                            ContextRequested="RowMenu" PointerPressed="RowPressed" PointerMoved="RowMoved" PointerReleased="RowReleased" PointerCaptureLost="RowLost">
                       <Grid ColumnDefinitions="Auto,*,Auto">
                         <Border Width="84" Height="47" CornerRadius="6" ClipToBounds="True" Background="{StaticResource NoPicture}">
                           <Image Source="{Binding Thumb}" Stretch="UniformToFill" />
@@ -310,6 +410,10 @@
                         <!-- The row's actions as round symbols, the cross always last. The first is what to do next and takes
                              the color when it is not Pause: Play (or Resume), open the list's folder, or try again. -->
                         <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center" Spacing="2" Margin="0,0,-4,0">
+                          <!-- Start next: an arrow up to a line. Only on a waiting row that is not first in line already. -->
+                          <Button Classes="icon" Click="StartNextClick" IsVisible="{Binding CanJump}" ToolTip.Tip="Start next" AutomationProperties.Name="Start next">
+                            <Path Data="M7,12.5 L7,4 M3.5,7.5 L7,4 L10.5,7.5 M2.5,1.3 L11.5,1.3" StrokeThickness="1.5" StrokeLineCap="Round" StrokeJoin="Round" />
+                          </Button>
                           <Button Classes="icon" Classes.play="{Binding ShowPlay}" Classes.open="{Binding ShowOpen}" Classes.retry="{Binding IsFailed}" Click="FirstClick" ToolTip.Tip="{Binding First}" AutomationProperties.Name="{Binding First}">
                             <Panel>
                               <Path Classes="pause" Data="M4,2 L4,12 M10,2 L10,12" StrokeThickness="2" StrokeLineCap="Round" />
