@@ -162,7 +162,9 @@ try {
     if (Test-Path -LiteralPath $notes) { $pack += @('--releaseNotes', $notes) }
     # Every file is signed by the same PowerShell that runs this script (Windows PowerShell started from PowerShell 7
     # cannot load its own modules): the exe, the two libraries, Velopack's Update.exe and the Setup.
-    if (-not $Unsigned) { $pack += @('--signTemplate', ('"' + (Get-Process -Id $PID).Path + '" -NoProfile -ExecutionPolicy Bypass -File "' + $GrabberSignFile + '" "{{file}}"')) }
+    # The file's place is left bare in the template: vpk puts its own quotes round a path with a space in it ("The
+    # Grabber_ExecutionStub.exe" has one), and a second pair would split the path in two.
+    if (-not $Unsigned) { $pack += @('--signTemplate', ('"' + (Get-Process -Id $PID).Path + '" -NoProfile -ExecutionPolicy Bypass -File "' + $GrabberSignFile + '" {{file}}')) }
     & $vpk @pack 2>&1 | Tee-Object -Variable said
     if ($LASTEXITCODE -ne 0) {
         $why = @($said | ForEach-Object { "$_" } | Where-Object { $_ -match 'FTL|ERR|Error|failed|Signing' } | Select-Object -Last 6) -join "`n  "
