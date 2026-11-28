@@ -226,9 +226,13 @@ public partial class MainWindow : Window
         if (!open)
         {
             LinkBox.Focus();
-            DispatcherTimer.RunOnce(() => { if (!settingsOpen) Sheet.IsEnabled = false; }, TimeSpan.FromMilliseconds(Reveal.Still ? 0 : 240));
+            // The rows leave the layout too, so a short window goes back to its own height.
+            DispatcherTimer.RunOnce(() => { if (!settingsOpen) { Sheet.IsEnabled = false; SheetRows.IsVisible = false; } }, TimeSpan.FromMilliseconds(Reveal.Still ? 0 : 240));
             return;
         }
+        // Made on first open, then kept: the rows are ready before the panel starts to ease in.
+        if (SheetRows.Content is null && Resources["SettingsRows"] is Avalonia.Controls.Templates.IDataTemplate rows) SheetRows.Content = rows.Build(vm);
+        SheetRows.IsVisible = true;
         Sheet.IsEnabled = true;
         SheetClose.Focus();
         vm.ReadApp();
@@ -336,7 +340,9 @@ internal static class Demo
         // GRAB_ATONCE=1, GRAB_RATE=2M: the two Settings rows, as a person would set them.
         if (Environment.GetEnvironmentVariable("GRAB_ATONCE") is { Length: > 0 } atOnce) { vm.SetAtOnce(int.Parse(atOnce)); Note($"at once | {vm.AtOnceText}"); }
         if (Environment.GetEnvironmentVariable("GRAB_RATE") is { Length: > 0 } rate) { vm.SetRate(rate); Note($"speed limit | {vm.RateText}"); }
+        if (Environment.GetEnvironmentVariable("GRAB_SPONSORS") is { Length: > 0 }) vm.Sponsors = true;
         vm.Download(); watch.Restart();
+        if (vm.Items.Count > 0 && vm.Items[0].Req is { IsPart: true } asked) Note($"part | taken whole and cut here: {asked.Whole} | cut share {asked.CutShare:0.00}");
         bool first = true, snapped = false;
         var every = System.Diagnostics.Stopwatch.StartNew();
         string said = "";

@@ -102,9 +102,10 @@ public sealed class DownloadItem : Observable
     // A part cut here after a whole download: how far the cut is (below 0 while it has not started).
     private double cutAt = -1;
     private double speedSum; private int speedCount;
-    private readonly List<string> takenIds = [];
-    /// <summary>The ids of the videos the engine has finished, for remembering what a list has given.</summary>
-    public string[] TakenIds { get { lock (gate) return [.. takenIds]; } }
+    private readonly List<(string Id, string Name)> taken = [];
+    private string? lastFile;
+    /// <summary>Each video the engine finished in this try, by id and file name, for remembering what a list has given.</summary>
+    public (string Id, string Name)[] Taken { get { lock (gate) return [.. taken]; } }
     /// <summary>The usual speed while it downloaded, bytes a second (0 when it never said).</summary>
     public double UsualSpeed { get { lock (gate) return speedCount > 0 ? speedSum / speedCount : 0; } }
     /// <summary>What a waiting row says instead of "Waiting for its turn" (the engine is being updated for it).</summary>
@@ -152,12 +153,13 @@ public sealed class DownloadItem : Observable
         else if (line.StartsWith(Engine.FileMark, StringComparison.Ordinal))
         {
             string? path = Engine.Unquote(line[Engine.FileMark.Length..]);
-            if (path is not null) lock (gate) announced = path;
+            if (path is not null) lock (gate) { announced = path; lastFile = path; }
         }
         else if (line.StartsWith(Engine.IdMark, StringComparison.Ordinal))
         {
             string? id = Engine.Unquote(line[Engine.IdMark.Length..]);
-            if (id is { Length: > 0 }) lock (gate) takenIds.Add(id);
+            // The id is printed right after the file it belongs to.
+            if (id is { Length: > 0 }) lock (gate) { if (lastFile is not null) taken.Add((id, Path.GetFileName(lastFile))); lastFile = null; }
         }
     }
 
@@ -190,8 +192,10 @@ public sealed class DownloadItem : Observable
         lock (gate) { if (!dirty) return; dirty = false; done = fileDone; total = fileTotal; before = earlier; rate = speed; at = index; of = count; name = nowTitle; into = partAt; pace = partPace; cut = cutAt; }
         if (of <= 1 && name is { Length: > 0 } && NeedsTitle) { Title = name; NeedsTitle = false; }
         double part;
-        long all = Math.Max(Req.ExpectBytes, before + total), have = before + done;
         double length = Req.PartLength;
+        // A part downloaded whole: the bytes to come are the whole video's, not the part's.
+        long expect = Req.Whole && Req.IsPart && Req.Length > 0 && length > 0 ? (long)(Req.ExpectBytes * Req.Length / length) : Req.ExpectBytes;
+        long all = Math.Max(expect, before + total), have = before + done;
         // A part downloaded whole and cut here: one line for both, the download first, then the cut.
         double share = Req.Whole && Req.IsPart ? Math.Clamp(Req.CutShare, 0, 0.9) : 0;
         if (cut >= 0)
@@ -208,7 +212,7 @@ public sealed class DownloadItem : Observable
         }
         else if (share > 0 && of <= 1 && all > 0)
         {
-            double got = (double)have / all;
+            double got = Math.Min(1, (double)have / all);
             part = (1 - share) * got;
             var text = $"{part * 100:0}% · {Words.Size(have)} of {Words.Size(all)}";
             if (rate > 0) text += $" · {Words.Size((long)rate)} a second";
@@ -221,7 +225,7 @@ public sealed class DownloadItem : Observable
         }
         else if (all > 0)
         {
-            part = (double)have / all;
+            part = Math.Min(1, (double)have / all);
             var text = $"{part * 100:0}% · {Words.Size(have)} of {Words.Size(all)}";
             if (rate > 0) { text += $" · {Words.Size((long)rate)} a second"; if (all > have) text += " · " + Words.Left((all - have) / rate); }
             Meta = text;
@@ -264,7 +268,7 @@ public sealed class DownloadItem : Observable
     /// <summary>More bytes arrived after the row said "finishing" (the sound follows the picture): it is downloading again.</summary>
     public bool Resumed { get { lock (gate) return dirty && (fileTotal > 0 || fileDone > 0); } }
     /// <summary>A fresh try starts its count over; the row keeps showing where it was until the engine reports.</summary>
-    public void ResetProgress() { lock (gate) { fileDone = fileTotal = earlier = 0; speed = 0; dirty = false; announced = null; listName = null; index = count = 0; partAt = partPace = 0; cutAt = -1; speedSum = 0; speedCount = 0; takenIds.Clear(); } }
+    public void ResetProgress() { lock (gate) { fileDone = fileTotal = earlier = 0; speed = 0; dirty = false; announced = null; listName = null; index = count = 0; partAt = partPace = 0; cutAt = -1; speedSum = 0; speedCount = 0; taken.Clear(); lastFile = null; } }
 }
 
 /// <summary>Sizes, times and dates in plain words.</summary>
@@ -345,6 +349,8 @@ public sealed class Saved
     public int AtOnce { get; set; } = 3;
     /// <summary>The most one download may take of the line ("5M"), or "" for no limit.</summary>
     public string RateLimit { get; set; } = "";
+    /// <summary>When the app last looked at deno and ffmpeg (once a day, and only when nothing is running).</summary>
+    public long HelpersChecked { get; set; }
     /// <summary>How fast whole downloads have come in lately, bytes a second (0 = not known yet).</summary>
     public double LineSpeed { get; set; }
     public double Width { get; set; }
@@ -362,19 +368,17 @@ internal sealed partial class SavedJson : JsonSerializerContext;
 /// </summary>
 public static class Lists
 {
-    private static readonly string Dir = Path.Combine(Engine.DataDir, "lists");
-    private static string FileFor(string listId)
-    {
-        var bad = Path.GetInvalidFileNameChars();
-        string safe = new string(listId.Select(c => Array.IndexOf(bad, c) >= 0 ? '_' : c).ToArray());
-        return Path.Combine(Dir, (safe.Length > 120 ? safe[..120] : safe) + ".txt");
-    }
+    public static readonly string Dir = Path.Combine(Engine.DataDir, "lists");
+    private static readonly object one = new();
+    /// <summary>One file per list, named by a hash of its whole id (ids that differ only in case stay apart); the id itself is the first line.</summary>
+    private static string FileFor(string listId, string ext = ".txt") =>
+        Path.Combine(Dir, Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(listId)))[..32].ToLowerInvariant() + ext);
 
     public static HashSet<string> Taken(string? listId)
     {
         var ids = new HashSet<string>(StringComparer.Ordinal);
         if (string.IsNullOrEmpty(listId) || Store.Off) return ids;
-        try { foreach (string line in System.IO.File.ReadLines(FileFor(listId))) if (line.Trim() is { Length: > 0 } id) ids.Add(id); }
+        try { foreach (string line in System.IO.File.ReadLines(FileFor(listId))) if (line.Trim() is { Length: > 0 } id && !id.StartsWith('#')) ids.Add(id); }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
         return ids;
     }
@@ -382,15 +386,33 @@ public static class Lists
     public static void Add(string? listId, IEnumerable<string> ids)
     {
         if (string.IsNullOrEmpty(listId) || Store.Off) return;
-        try
-        {
-            var have = Taken(listId);
-            var fresh = ids.Where(id => id.Length > 0 && have.Add(id)).ToList();
-            if (fresh.Count == 0) return;
-            Directory.CreateDirectory(Dir);
-            System.IO.File.AppendAllLines(FileFor(listId), fresh);
-        }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+        lock (one)
+            try
+            {
+                var have = Taken(listId);
+                var fresh = ids.Where(id => id.Length > 0 && have.Add(id)).ToList();
+                if (fresh.Count == 0) return;
+                Directory.CreateDirectory(Dir);
+                string file = FileFor(listId);
+                if (!System.IO.File.Exists(file)) fresh.Insert(0, "# " + listId);
+                System.IO.File.AppendAllLines(file, fresh);
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+    }
+
+    /// <summary>The folder this list's videos went to last time, or null.</summary>
+    public static string? Folder(string? listId)
+    {
+        if (string.IsNullOrEmpty(listId) || Store.Off) return null;
+        try { return System.IO.File.ReadAllText(FileFor(listId, ".folder")).Trim() is { Length: > 0 } dir ? dir : null; }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return null; }
+    }
+    public static void SetFolder(string? listId, string folder)
+    {
+        if (string.IsNullOrEmpty(listId) || Store.Off) return;
+        lock (one)
+            try { Directory.CreateDirectory(Dir); System.IO.File.WriteAllText(FileFor(listId, ".folder"), folder); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
     }
 }
 

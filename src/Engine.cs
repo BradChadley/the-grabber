@@ -41,6 +41,8 @@ public sealed class Request
     public string? ListId { get; set; }
     /// <summary>Only the new videos of a list: they join the list's folder from last time, if it is there, instead of a new one.</summary>
     public bool Adding { get; set; }
+    /// <summary>The folder this list's videos went to last time, when they are to join it (see Lists.Folder).</summary>
+    public string? AddTo { get; set; }
     /// <summary>The download already failed once, the engine was brought up to date, and this is its one more try.</summary>
     public bool Retried { get; set; }
     public const int Best = 100000;
@@ -65,6 +67,10 @@ public sealed class VideoInfo
     public int Count;
     /// <summary>A playlist's or channel's own id.</summary>
     public string? ListId;
+    /// <summary>The list's entries are lists themselves (a channel's Videos, Shorts and Live tabs), not videos.</summary>
+    public bool Nested;
+    /// <summary>The ids of this list's videos taken before, read off the window's thread with the list.</summary>
+    public HashSet<string>? Taken;
     public string? InfoFile;
     /// <summary>More than one link pasted at once: nothing is read ahead, each is fetched when its turn comes.</summary>
     public string[]? Batch;
@@ -88,6 +94,9 @@ public static class Kinds
         return Is("av01") || Is("av1") ? Av1 : Is("vp09") || Is("vp9") ? Vp9 : Is("hev") || Is("hvc") || Is("h265") ? Hevc : Is("avc") || Is("h264") ? Avc : Other;
     }
 }
+
+/// <summary>The cut made here failed: ffmpeg's trouble, not the engine's, so no newer yt-dlp is fetched for it.</summary>
+public sealed class CutException(string message) : Exception(message);
 
 public sealed class EngineException(string message, string? raw = null) : Exception(message)
 {
@@ -178,9 +187,9 @@ public static class Engine
             ytDlp = Find("yt-dlp.exe", null, YtDlpDir, BinDir);
             // ffmpeg is only whole with ffprobe beside it.
             ffmpegDir = Find("ffmpeg.exe", "ffprobe.exe", BinDir) is { } f ? Path.GetDirectoryName(f) : null;
-            deno = Find("deno.exe", null, BinDir);
-            // yt-dlp needs deno 2 or newer. An older one found elsewhere on the PC counts as none, so the app's own is fetched.
-            if (deno is not null && !Owns(deno) && ToolVersion(deno, "--version") is { } said && Major(said.Split(' ').ElementAtOrDefault(1)) is > 0 and < 2) deno = null;
+            // deno is only ever the app's own copy: yt-dlp needs a recent one (2.3 or newer), and one found elsewhere on
+            // the PC could be any age. Asking it its version here would hold the window up, so it is not used at all.
+            deno = File.Exists(Path.Combine(BinDir, "deno.exe")) ? Path.Combine(BinDir, "deno.exe") : null;
             looked = true;
         }
     }
@@ -199,8 +208,33 @@ public static class Engine
     /// <summary>True when the engine in use is this app's own copy, not one found elsewhere on the PC.</summary>
     public static bool OwnsYtDlp => YtDlp is { } path && Owns(path);
     /// <summary>deno and ffmpeg are kept current only when they are the app's own; a copy the user put on the PC is theirs to keep.</summary>
-    public static bool OwnsDeno { get { Look(); return deno is not null && Owns(deno); } }
-    public static bool OwnsFfmpeg { get { Look(); return ffmpegDir is not null && Owns(Path.Combine(ffmpegDir, "ffmpeg.exe")); } }
+    public static bool OwnsDeno { get { Look(); return deno is not null && Owns(deno) && BinIsReal; } }
+    public static bool OwnsFfmpeg { get { Look(); return ffmpegDir is not null && Owns(Path.Combine(ffmpegDir, "ffmpeg.exe")) && BinIsReal; } }
+    /// <summary>The engine folder is a real folder, not a link to tools somewhere else that only look like the app's own.</summary>
+    private static bool BinIsReal
+    {
+        get
+        {
+            try { var d = new DirectoryInfo(BinDir); return !d.Exists || (!d.Attributes.HasFlag(FileAttributes.ReparsePoint) && d.LinkTarget is null); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException) { return false; }
+        }
+    }
+
+    // ---- what is running ----------------------------------------------------------------------------------------
+
+    /// <summary>Every engine, helper and cut process this app started. Nothing is swapped for a newer copy while one lives.</summary>
+    private static readonly List<Process> live = [];
+    private static void Track(Process p) { lock (swap) live.Add(p); }
+    /// <summary>True while any process the app started is still running. Held under the swap lock, so nothing starts meanwhile.</summary>
+    private static bool AnyRunning()
+    {
+        lock (swap)
+        {
+            live.RemoveAll(p => { try { return p.HasExited; } catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception) { return true; } });
+            return live.Count > 0;
+        }
+    }
+    private static void MustBeQuiet(string what) { if (AnyRunning()) throw new IOException(what + " is in use, so it was left as it is for now."); }
     public static string? DenoPath { get { Look(); return deno; } }
     public static string? FfmpegPath { get { Look(); return ffmpegDir is null ? null : Path.Combine(ffmpegDir, "ffmpeg.exe"); } }
     private static bool Owns(string path) => Path.GetFullPath(path).StartsWith(Path.GetFullPath(BinDir).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
@@ -214,6 +248,7 @@ public static class Engine
             var psi = new ProcessStartInfo(exe, ask) { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true };
             using var p = Process.Start(psi);
             if (p is null) return null;
+            Track(p);
             var line = p.StandardOutput.ReadLineAsync();
             _ = p.StandardError.ReadToEndAsync();
             if (!line.Wait(5000)) { Kill(p); return null; }
@@ -256,6 +291,7 @@ public static class Engine
             foreach (var a in args) psi.ArgumentList.Add(a);
             var p = Process.Start(psi) ?? throw new EngineException("The download engine would not start.");
             Jobs.Adopt(p);
+            live.Add(p);
             return p;
         }
     }
@@ -343,7 +379,11 @@ public static class Engine
             if (root.TryGetProperty("entries", out var entries) && entries.ValueKind == JsonValueKind.Array)
             {
                 if (info.Count == 0) info.Count = entries.GetArrayLength();
-                foreach (var entry in entries.EnumerateArray()) info.Entries.Add((Str(entry, "id") ?? "", Str(entry, "title") ?? "Untitled", Num(entry, "duration")));
+                foreach (var entry in entries.EnumerateArray())
+                {
+                    info.Entries.Add((Str(entry, "id") ?? "", Str(entry, "title") ?? "Untitled", Num(entry, "duration")));
+                    if (Str(entry, "_type") == "playlist" || Str(entry, "ie_key") == "YoutubeTab") info.Nested = true;
+                }
                 // A playlist has no picture of its own; the first video's small one stands in.
                 if (info.ThumbUrl.Length == 0 && entries.GetArrayLength() > 0 && entries[0].TryGetProperty("thumbnails", out var thumbs) && thumbs.ValueKind == JsonValueKind.Array && thumbs.GetArrayLength() > 0)
                     info.ThumbUrl = Str(thumbs[thumbs.GetArrayLength() - 1], "url") ?? "";
@@ -463,6 +503,14 @@ public static class Engine
         {
             // The engine quiets ffmpeg in this mode; its own progress line (time= and speed=) is the only measure there is.
             a.AddRange(["--downloader-args", "ffmpeg:-stats"]);
+            // yt-dlp's speed limit does not reach ffmpeg here. ffmpeg can only be held to a pace against playback, so
+            // the limit becomes that: the limit over the part's own bytes a second (known from the read).
+            if (RateLimit is { Length: > 1 } cap && double.TryParse(cap[..^1], System.Globalization.CultureInfo.InvariantCulture, out double mb)
+                && r.PartLength > 0 && r.ExpectBytes > 0)
+            {
+                double pace = Math.Max(0.05, mb * (1 << 20) / (r.ExpectBytes / r.PartLength));
+                if (pace < 4) a.AddRange(["--downloader-args", "ffmpeg_i:-readrate " + pace.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture)]);
+            }
             a.AddRange(["--download-sections", $"*{r.Start:0.##}-{(r.End > 0 ? r.End.ToString("0.##") : "inf")}"]);
             // A cut at the exact second means making the picture anew around the cut. For the smallest-file kinds that
             // is far too slow (measured on a five-minute part: a quarter of it made in over two minutes, against the
@@ -477,41 +525,46 @@ public static class Engine
 
     // ---- cutting a part out of a whole download --------------------------------------------------------------------
 
-    private const string CutDir = ".cut", CutDone = "done";
+    private const string CutDir = ".cut";
 
     /// <summary>
-    /// Cuts the part asked for out of a whole download, in the download's working folder. An MP4's picture is made anew
-    /// around the cut so it starts on the exact second (measured: 28 s for five minutes of 720p at 60 frames, where the
-    /// engine's own way took 163 s, held back by how fast YouTube hands out a part). Every other kind is copied as it
-    /// is, as before: sound cuts cleanly anyway, and a WebM's picture starts at its whole frame just before the mark.
-    /// The cut is written beside the file and only replaces it once whole; a cut that was finished is never cut again,
-    /// so a resume after a pause or a crash cannot shorten the part twice.
+    /// Cuts the part asked for out of a whole download, in the download's working folder, and returns the clip. An
+    /// MP4's picture is made anew around the cut so it starts on the exact second (measured: 28 s for five minutes of
+    /// 720p at 60 frames, where the engine's own way took 163 s, held back by how fast YouTube hands out a part).
+    /// Every other kind is copied as it is: sound cuts cleanly anyway, and a WebM's picture starts at its whole frame
+    /// just before the mark. The whole video is never changed: the clip is written under .cut and moved, once whole, to
+    /// .cut\clip. A finished clip is used as it is; one cut short (a pause, a crash) is simply made again from the whole.
     /// </summary>
-    public static async Task CutAsync(Request r, string stage, string file, Action<Process?> running, Action<double> progress)
+    public static async Task<string> CutAsync(Request r, string stage, string file, Action<Process?> running, Action<double> progress, Func<bool> stopped)
     {
         Look();
         if (ffmpegDir is null) throw new EngineException("ffmpeg is missing, so the part could not be cut out.");
-        string dir = Path.Combine(stage, CutDir), name = Path.GetFileName(file), done = Path.Combine(dir, CutDone);
-        if (File.Exists(done) && File.ReadAllText(done).Trim() == name) return;
+        string dir = Path.Combine(stage, CutDir), name = Path.GetFileName(file), clip = Path.Combine(dir, "clip", name), cut = Path.Combine(dir, name);
+        if (File.Exists(clip)) { progress(1); return clip; }
         Directory.CreateDirectory(dir);
-        string cut = Path.Combine(dir, name);
         var psi = new ProcessStartInfo(Path.Combine(ffmpegDir, "ffmpeg.exe"))
         {
             UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true,
             StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8,
         };
-        var a = new List<string> { "-hide_banner", "-nostdin", "-nostats", "-v", "error", "-y", "-progress", "pipe:1", "-ss", r.Start.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture) };
-        if (r.End > 0) a.AddRange(["-to", r.End.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture)]);
+        var inv = System.Globalization.CultureInfo.InvariantCulture;
+        var a = new List<string> { "-hide_banner", "-nostdin", "-nostats", "-v", "error", "-y", "-progress", "pipe:1", "-ss", r.Start.ToString("0.###", inv) };
+        if (r.End > 0) a.AddRange(["-to", r.End.ToString("0.###", inv)]);
         a.AddRange(["-i", file, "-map", "0", "-c", "copy"]);
         // "V" is the picture itself, not a cover picture that rides along (that one is copied as it is).
         bool make = r.Height > 0 && r.Type == "mp4" && Path.GetExtension(file).Equals(".mp4", StringComparison.OrdinalIgnoreCase);
         if (make) a.AddRange(["-c:V", "libx264", "-preset", "veryfast", "-crf", "20"]);
+        // The length again on the way out: ffmpeg trims the chapters to what is written, not to what was read.
+        if (r.End > 0) a.AddRange(["-t", Math.Max(0.001, r.End - r.Start).ToString("0.###", inv)]);
         a.Add(cut);
         foreach (var x in a) psi.ArgumentList.Add(x);
         double length = Math.Max(0.5, r.PartLength);
         using var p = Process.Start(psi) ?? throw new EngineException("ffmpeg would not start.");
         Jobs.Adopt(p);
+        Track(p);
         running(p);
+        // A pause or cancel that came in just before the cut started stops it at once.
+        if (stopped()) Kill(p);
         string? error = null;
         try
         {
@@ -525,11 +578,12 @@ public static class Engine
         if (p.ExitCode != 0 || !File.Exists(cut) || new FileInfo(cut).Length == 0)
         {
             TryDelete(cut);
-            throw new EngineException("The part could not be cut out" + (error is null ? "." : ": " + (error.Length > 120 ? error[..120] + "…" : error)));
+            throw new CutException("The part could not be cut out" + (error is null ? "." : ": " + (error.Length > 120 ? error[..120] + "…" : error)));
         }
-        File.Move(cut, file, true);
-        File.WriteAllText(done, name);
+        Directory.CreateDirectory(Path.GetDirectoryName(clip)!);
+        File.Move(cut, clip, true);
         progress(1);
+        return clip;
     }
 
     public static string? LastError(string errors)
@@ -613,6 +667,7 @@ public static class Engine
             if (!File.Exists(exe) || new FileInfo(exe).Length < 1 << 20) { Directory.Delete(fresh, true); throw new IOException("The download did not hold yt-dlp."); }
             lock (swap)
             {
+                MustBeQuiet("The engine");
                 if (Directory.Exists(old)) Directory.Delete(old, true);
                 bool had = Directory.Exists(YtDlpDir);
                 // If the engine is running, Windows refuses this move and nothing has changed.
@@ -646,9 +701,24 @@ public static class Engine
                         if (names.Contains(entry.Name)) entry.ExtractToFile(Path.Combine(BinDir, entry.Name + ".new"), true);
                 if (names.Any(n => !File.Exists(Path.Combine(BinDir, n + ".new")) || new FileInfo(Path.Combine(BinDir, n + ".new")).Length < 1 << 20))
                     throw new IOException("The download did not hold ffmpeg.");
-                lock (swap) { foreach (string n in names) File.Move(Path.Combine(BinDir, n + ".new"), Path.Combine(BinDir, n), true); looked = false; }
+                // The two go in together or not at all: an ffmpeg and ffprobe of different builds are never left side by side.
+                lock (swap)
+                {
+                    MustBeQuiet("ffmpeg");
+                    try
+                    {
+                        foreach (string n in names) if (File.Exists(Path.Combine(BinDir, n))) File.Move(Path.Combine(BinDir, n), Path.Combine(BinDir, n + ".old"), true);
+                        foreach (string n in names) File.Move(Path.Combine(BinDir, n + ".new"), Path.Combine(BinDir, n), true);
+                    }
+                    catch (Exception)
+                    {
+                        foreach (string n in names) if (File.Exists(Path.Combine(BinDir, n + ".old"))) File.Move(Path.Combine(BinDir, n + ".old"), Path.Combine(BinDir, n), true);
+                        throw;
+                    }
+                    looked = false;
+                }
             }
-            finally { TryDelete(zip); foreach (string n in names) TryDelete(Path.Combine(BinDir, n + ".new")); }
+            finally { TryDelete(zip); foreach (string n in names) { TryDelete(Path.Combine(BinDir, n + ".new")); TryDelete(Path.Combine(BinDir, n + ".old")); } }
         });
     }
 
@@ -673,7 +743,7 @@ public static class Engine
                 using (var archive = ZipFile.OpenRead(zip))
                     (archive.GetEntry("deno.exe") ?? throw new InvalidDataException("The download did not hold deno.")).ExtractToFile(fresh, true);
                 if (new FileInfo(fresh).Length < 10 << 20) throw new InvalidDataException("The download did not hold deno.");
-                lock (swap) { File.Move(fresh, Path.Combine(BinDir, "deno.exe"), true); looked = false; }
+                lock (swap) { MustBeQuiet("deno"); File.Move(fresh, Path.Combine(BinDir, "deno.exe"), true); looked = false; }
             }
             finally { TryDelete(zip); TryDelete(fresh); }
         });
@@ -730,7 +800,9 @@ public static class Engine
     public static async Task<string?> VersionAsync()
     {
         if (YtDlp is null) return null;
-        var (code, text, _) = await RunAsync(["--version"]);
+        // A deadline: an engine that hangs must not hold up whatever is waiting on its answer.
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        var (code, text, _) = await RunAsync(["--version"], limit.Token);
         return code == 0 ? text.Trim() : null;
     }
 
@@ -798,7 +870,25 @@ public static class Engine
     }
 
     private static bool Leftover(string path) => path.EndsWith(".part", StringComparison.OrdinalIgnoreCase) || path.EndsWith(".ytdl", StringComparison.OrdinalIgnoreCase)
-        || string.Equals(Path.GetFileName(path), StageMark, StringComparison.OrdinalIgnoreCase);
+        || string.Equals(Path.GetFileName(path), StageMark, StringComparison.OrdinalIgnoreCase) || string.Equals(Path.GetFileName(path), IdsFile, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>In a working folder: each finished video's id and file name, kept across pauses (see MainViewModel.Run).</summary>
+    public const string IdsFile = ".ids";
+    /// <summary>The (id, file name) pairs a download has noted in its working folder.</summary>
+    public static List<(string Id, string Name)> ReadIds(string stage)
+    {
+        var pairs = new List<(string, string)>();
+        try { foreach (string line in File.ReadLines(Path.Combine(stage, IdsFile))) if (line.Split('\t', 2) is [{ Length: > 0 } id, { Length: > 0 } name]) pairs.Add((id, name)); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+        return pairs;
+    }
+    public static void NoteIds(string stage, IEnumerable<(string Id, string Name)> pairs)
+    {
+        var lines = pairs.Select(p => p.Id + "\t" + p.Name).ToList();
+        if (lines.Count == 0) return;
+        try { File.AppendAllLines(Path.Combine(stage, IdsFile), lines); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+    }
 
     /// <summary>
     /// A finished download leaves its working folder: what was made there moves beside the user's other files under a
@@ -820,13 +910,14 @@ public static class Engine
         if (listName is not null)
         {
             string target = Path.Combine(r.Dir, Clean(listName));
-            // The new videos of a list taken before go in beside the old ones, each under a free name.
-            var there = new DirectoryInfo(target);
-            if (r.Adding && there.Exists && !there.Attributes.HasFlag(FileAttributes.ReparsePoint))
+            // The new videos of a list taken before go in beside the old ones, each under a free name: only into the
+            // very folder this list went to last time (remembered, not guessed from the title), and only when it is a
+            // real folder right inside the one chosen to save to.
+            if (r.Adding && r.AddTo is { } addTo && TryFolder(addTo, r.Dir) is { } there)
             {
-                foreach (string from in made) MoveFree(from, Path.Combine(target, Path.GetFileName(from)), folder: false);
+                foreach (string from in made) MoveFree(from, Path.Combine(there, Path.GetFileName(from)), folder: false);
                 DeleteStage(r, id);
-                return (target, 0, null);
+                return (there, 0, null);
             }
             foreach (string junk in Directory.EnumerateFiles(stage).Where(Leftover)) TryDelete(junk);
             string home = MoveFree(stage, target, folder: true);
@@ -847,6 +938,28 @@ public static class Engine
         if (made.Count > 1) return (r.Dir, 0, null);
         main ??= largest;
         return (main, main is not null && File.Exists(main) ? new FileInfo(main).Length : 0, null);
+    }
+
+    private static string? TryFolder(string folder, string parent)
+    {
+        try
+        {
+            var d = new DirectoryInfo(Path.GetFullPath(folder));
+            if (!d.Exists || d.Attributes.HasFlag(FileAttributes.ReparsePoint) || d.LinkTarget is not null) return null;
+            return string.Equals(d.Parent?.FullName.TrimEnd('\\'), Path.GetFullPath(parent).TrimEnd('\\'), StringComparison.OrdinalIgnoreCase) ? d.FullName : null;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException) { return null; }
+    }
+
+    /// <summary>A part cut here: only the clip leaves the working folder (the whole video it came from stays behind and goes with it).</summary>
+    public static (string? File, long Bytes, string? Error) DeliverClip(Request r, string id, string clip, Func<bool> stop)
+    {
+        if (!OwnsStage(r, id) || !File.Exists(clip)) return (null, 0, "The engine finished but made no file.");
+        Directory.CreateDirectory(r.Dir);
+        if (stop()) return (null, 0, "Canceled.");
+        string to = MoveFree(clip, Path.Combine(r.Dir, Path.GetFileName(clip)), folder: false);
+        DeleteStage(r, id);
+        return (to, new FileInfo(to).Length, null);
     }
 
     /// <summary>Moves to the wanted name, or the next free one. Never onto something that is there: if another download takes the name first, the next is tried.</summary>

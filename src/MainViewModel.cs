@@ -73,6 +73,7 @@ public sealed class MainViewModel : Observable
         {
             if (!Set(ref linkText, value ?? "")) return;
             Raise(nameof(HasText));
+            readAgain = null;   // new text, new read: it may have its own one more try
             // New text in the box: the link that was cleared before it is no longer something to bring back.
             if (!undoing && linkText.Length > 0) foreach (var old in undo.Where(u => u.Text is not null).ToArray()) Forget(old);
             // What is shown belongs to the old text. It goes at once, not when the next read starts, so Download can
@@ -241,6 +242,7 @@ public sealed class MainViewModel : Observable
                     if (info == mine && Thumb is null) { Thumb = late; thumbGiven = false; } else late.Dispose();
                 }), TaskScheduler.Default);
             }
+            if (read.IsPlaylist && read.ListId is { } list) { var r = read; r.Taken = await Task.Run(() => Lists.Taken(list)); }
             if (reading != cts) throw new OperationCanceledException();
             Show(read, picture);
         }
@@ -271,12 +273,13 @@ public sealed class MainViewModel : Observable
     {
         string text = linkText;
         if (readAgain == text || !Engine.MaybeEngine(e.Raw ?? e.Message) || working.Count > 0 || updating || engineBusy || Demo.On) return false;
-        readAgain = text;
         engineBusy = true;
         try
         {
             string? have = await Engine.VersionAsync(), newest = await Engine.LatestVersionAsync();
             if (newest is null || (have == newest && Engine.OwnsYtDlp) || reading != cts || working.Count > 0) return false;
+            // Spent only now, when an update is really tried: a look that could not be made leaves it for the next read.
+            readAgain = text;
             ReadingText = "Updating the engine, then reading again";
             await Engine.InstallAsync(); Checked(); Engine.LookAgain();
         }
@@ -335,10 +338,10 @@ public sealed class MainViewModel : Observable
         Entries.Clear(); Picking = false;
         for (int i = 0; i < read.Entries.Count; i++) Entries.Add(new Entry { Number = i + 1, Id = read.Entries[i].Id, Title = read.Entries[i].Title, Length = read.Entries[i].Duration > 0 ? Words.Clock(read.Entries[i].Duration) : "" });
         // What this list has given before: the new ones are counted from the list just read, against a small file of ids.
-        taken = read.IsPlaylist ? Lists.Taken(read.ListId) : [];
+        taken = read.Taken ?? [];
         Fresh = Entries.Count(e => !taken.Contains(e.Id));
-        if (taken.Count > 0 && Entries.Count > 0) Detail += Fresh == 0 ? " · none new" : $" · {Fresh} new";
-        newOnly = read.ListId is { } list && Entries.Count > 0 && saved.NewOnly.Contains(list);
+        if (taken.Count > 0 && Entries.Count > 0 && !read.Nested) Detail += Fresh == 0 ? " · none new" : $" · {Fresh} new";
+        newOnly = read.ListId is { } list && !read.Nested && Entries.Count > 0 && saved.NewOnly.Contains(list);
         if (newOnly) foreach (var e in Entries) e.IsOn = !taken.Contains(e.Id);
         Raise(nameof(NewOnly)); Raise(nameof(CanNewOnly)); Raise(nameof(NewText));
         Raise(nameof(CanPick)); Raise(nameof(PickText));
@@ -378,7 +381,8 @@ public sealed class MainViewModel : Observable
     private bool newOnly;
     /// <summary>How many videos of the list just read have not been taken before.</summary>
     public int Fresh { get; private set; }
-    public bool CanNewOnly => Entries.Count > 0 && info?.ListId is not null;
+    /// <summary>Offered for a list of videos; not for a channel read as its tabs (Videos, Shorts, Live), whose entries are lists.</summary>
+    public bool CanNewOnly => Entries.Count > 0 && info is { ListId: not null, Nested: false };
     public string NewText => taken.Count == 0 ? "Nothing taken from this list yet" : Fresh == 0 ? "None new since last time" : Fresh == Entries.Count ? $"All {Fresh} are new" : $"{Fresh} new of {Entries.Count}";
     /// <summary>Take only the videos of this list that were not taken before. Remembered for each list.</summary>
     public bool NewOnly
@@ -475,7 +479,7 @@ public sealed class MainViewModel : Observable
     public void ShowOlder()
     {
         foreach (var s in older) Items.Add(FromSaved(s));
-        older.Clear(); Raise(nameof(HasOlder)); Raise(nameof(OlderText));
+        older.Clear(); Raise(nameof(HasOlder)); Raise(nameof(OlderText)); Raise(nameof(HasManyFailed));
         LoadThumbs();
     }
 
@@ -494,6 +498,7 @@ public sealed class MainViewModel : Observable
                 Start = Trimmed ? trimLo * read.Duration : 0, End = Trimmed && trimHi < 0.9995 ? trimHi * read.Duration : 0,
                 ExpectBytes = choice.Bytes, Items = PickedItems(), Ids = PickedItems() is null ? null : Entries.Where(e => e.IsOn).Select(e => e.Id).ToArray(), SignIn = read.SignIn,
                 Length = read.Duration, Tall = TallFor(choice.Height), ListId = read.ListId, Adding = newOnly && read.IsPlaylist,
+                AddTo = newOnly && read.IsPlaylist ? Lists.Folder(read.ListId) : null,
             };
             if (req.IsPart) (req.Whole, req.CutShare) = PartPlan(req, choice.Bytes, read);
             var item = new DownloadItem { Req = req, Label = choice.Label.StartsWith("Best", StringComparison.Ordinal) ? "Best" : choice.Label, Title = read.Batch is null ? read.Title : Short(url), NeedsTitle = read.Batch is not null, Thumb = read.Batch is null ? Thumb : null };
@@ -523,8 +528,11 @@ public sealed class MainViewModel : Observable
     private (bool Whole, double CutShare) PartPlan(Request req, long partBytes, VideoInfo read)
     {
         double length = req.PartLength;
-        if (length <= 0 || read.Duration <= 0 || !read.Site.Contains("youtube", StringComparison.OrdinalIgnoreCase)) return (false, 0);
+        // With sponsors cut out, the engine removes them from the whole video before any cut here, which would shift the
+        // part; the engine's own way cuts the part first. So that combination stays with the engine.
+        if (length <= 0 || read.Duration <= 0 || req.Sponsors || !read.Site.Contains("youtube", StringComparison.OrdinalIgnoreCase)) return (false, 0);
         double line = saved.LineSpeed > 1e5 ? saved.LineSpeed : 4e6;   // 4 MB a second until a download has measured the line
+        if (Limit() is > 0 and var cap) line = Math.Min(line, cap);   // a speed limit slows the whole download too
         long whole = (long)(partBytes / Math.Max(0.001, length / read.Duration));
         double fetch = whole > 0 ? whole / line : read.Duration / 20;
         bool make = req.Height > 0 && req.Type == "mp4";
@@ -532,6 +540,9 @@ public sealed class MainViewModel : Observable
         bool better = fetch + cut < length / 1.8;
         return (better, better ? cut / (fetch + cut) : 0);
     }
+
+    /// <summary>The speed limit in bytes a second, 0 for none.</summary>
+    private double Limit() => saved.RateLimit is { Length: > 1 } r && double.TryParse(r[..^1], System.Globalization.CultureInfo.InvariantCulture, out double mb) ? mb * (1 << 20) : 0;
 
     private void Add(DownloadItem item)
     {
@@ -549,7 +560,7 @@ public sealed class MainViewModel : Observable
         if (updating) { if (working.Count > 0) clock.Start(); else clock.Stop(); return; }
         // Oldest waiting first.
         for (int i = Items.Count - 1; i >= 0 && working.Count < AtOnce; i--)
-            if (Items[i] is { State: ItemState.Queued, Gone: false } next && !working.Contains(next)) _ = Run(next);
+            if (Items[i] is { State: ItemState.Queued, Gone: false, WaitNote: null } next && !working.Contains(next)) _ = Run(next);
         if (working.Count > 0) clock.Start(); else clock.Stop();
     }
 
@@ -560,7 +571,7 @@ public sealed class MainViewModel : Observable
         item.State = ItemState.Running;
         // A part the engine fetches through ffmpeg reports only through ffmpeg's own lines.
         bool part = item.Req.IsPart && !item.Req.Whole;
-        string? error = null; int code = -1; bool done = false;
+        string? error = null; int code = -1; bool done = false, cutting = false;
         try
         {
             string stage = await Task.Run(() => Engine.MakeStage(item.Req, item.Id));
@@ -593,6 +604,10 @@ public sealed class MainViewModel : Observable
                     finally { item.Proc = null; Engine.Kill(p); }
                 }
                 finally { Engine.TryDelete(cookies); }
+                // What this try finished, by id, goes into the working folder: a later try (after a pause) starts its
+                // own count, and these files are still there to be delivered.
+                var got = item.Taken;
+                await Task.Run(() => Engine.NoteIds(stage, got));
                 error ??= said;   // the first reason is the useful one
                 if (code == 0 || item.StopFor is not null || item.Gone) break;
                 // A link queued unread can turn out to want a sign-in; with one chosen in Settings, it gets one more try with it.
@@ -602,21 +617,40 @@ public sealed class MainViewModel : Observable
                 if (!useInfo || !Engine.LooksStale(said)) break;
                 useInfo = false; error = null; item.ResetProgress();
             }
-            // A part taken whole is cut here, in its working folder, before anything is made visible.
-            if (code == 0 && item.StopFor is null && !item.Gone && item.Req.IsPart && item.Req.Whole && await Task.Run(() => Made(item, stage)) is { } whole)
+            // A part taken whole is cut here, in its working folder, and only the clip is delivered.
+            if (code == 0 && item.StopFor is null && !item.Gone && item.Req.IsPart && item.Req.Whole)
             {
-                item.CutTo(0);
-                await Engine.CutAsync(item.Req, stage, whole, p => item.Proc = p, item.CutTo);
+                cutting = true;
+                string? whole = await Task.Run(() => Made(item, stage));
+                if (whole is null) error = "The engine finished but made no file.";
+                else if (item.StopFor is null && !item.Gone)
+                {
+                    item.CutTo(0);
+                    string clip = await Engine.CutAsync(item.Req, stage, whole, p => item.Proc = p, item.CutTo, () => item.StopFor is not null || item.Gone);
+                    if (item.StopFor is null && !item.Gone)
+                    {
+                        var (file, bytes, problem) = await Task.Run(() => Engine.DeliverClip(item.Req, item.Id, clip, () => item.Gone));
+                        if (problem is null) { item.File = file; item.Bytes = bytes; done = true; Learn(item); }
+                        else error = problem;
+                    }
+                }
             }
-            if (code == 0 && item.StopFor is null && !item.Gone)
+            else if (code == 0 && item.StopFor is null && !item.Gone)
             {
                 string? announced = item.Announced, list = item.IsList || item.Req.Playlist ? item.ListName ?? item.Title : null;
+                // Every video finished in any try, read before the working folder is emptied or becomes the list's folder.
+                var pairs = await Task.Run(() => Engine.ReadIds(stage));
                 // Cancel is honored up to the moment the files are made visible; from there the delivery is carried through.
                 var (file, bytes, problem) = await Task.Run(() => Engine.Deliver(item.Req, item.Id, announced, list, () => item.Gone));
                 if (problem is null)
                 {
                     item.File = file; item.Bytes = bytes; done = true;
-                    if (item.Req.ListId is { } listId) { string[] ids = item.TakenIds; await Task.Run(() => Lists.Add(listId, ids)); }
+                    if (item.Req.ListId is { } listId)
+                    {
+                        // Remembered only for what reached the folder, and the folder itself, so the next new ones can join it.
+                        string[] ids = pairs.Where(p => file is not null && File.Exists(Path.Combine(file, p.Name))).Select(p => p.Id).ToArray();
+                        await Task.Run(() => { Lists.Add(listId, ids); if (file is not null && Directory.Exists(file)) Lists.SetFolder(listId, file); });
+                    }
                     Learn(item);
                 }
                 // Nothing made and nothing announced, for a link that was queued unread: it was turned away as a plain file.
@@ -624,9 +658,10 @@ public sealed class MainViewModel : Observable
             }
         }
         catch (EngineException e) { error = e.Message; }
+        catch (CutException e) { error = e.Message; }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
         {
-            error = e is System.ComponentModel.Win32Exception ? "The download engine would not start." : "Could not write to " + item.Req.Dir;
+            error = e is System.ComponentModel.Win32Exception ? (cutting ? "ffmpeg would not start." : "The download engine would not start.") : "Could not write to " + item.Req.Dir;
         }
         finally { working.Remove(item); }
 
@@ -640,7 +675,8 @@ public sealed class MainViewModel : Observable
             Engine.TryDelete(item.Req.InfoFile); item.Req.InfoFile = null;
         }
         else if (item.StopFor == ItemState.Paused || closing) item.State = ItemState.Paused;
-        else if (!item.Req.Retried && !closing && Engine.MaybeEngine(error ?? Engine.Plain(null)))
+        // (A cut that failed here is ffmpeg's trouble, not the engine's.)
+        else if (!item.Req.Retried && !closing && !cutting && Engine.MaybeEngine(error ?? Engine.Plain(null)))
         {
             // It may be the engine: sites change and an older yt-dlp stops working with them. It is brought up to date
             // and the download tried once more, by itself. Only once: a second failure stands.
@@ -698,32 +734,41 @@ public sealed class MainViewModel : Observable
     /// as they would have. With one, nothing new starts, the downloads still going finish, the engine is replaced, and
     /// those downloads go back in the queue for their one more try.
     /// </summary>
+    private bool retryLooking;
+    /// <summary>
+    /// Waiting rows are not started (see Pump) and other downloads carry on, so nothing is held up while the engine
+    /// is busy elsewhere. The queue is held only for the swap itself, a few seconds, once nothing is running. A row
+    /// paused, canceled or removed while it waits drops out; with none left waiting, the update is let go.
+    /// </summary>
     private async Task UpdateThenRetry()
     {
-        if (updating) return;
-        updating = true;
+        if (retryLooking) return;
+        retryLooking = true;
         bool newer = false;
+        bool Waiting() => retrying.Any(r => r.Item is { State: ItemState.Queued, Gone: false });
         try
         {
             string? have = await Engine.VersionAsync(), newest = await Engine.LatestVersionAsync();
             newer = newest is not null && (have != newest || !Engine.OwnsYtDlp);
             if (newer)
             {
-                while ((working.Count > 0 || reading is not null || engineBusy) && !closing) await Task.Delay(400);
-                if (closing) return;
-                engineBusy = true;
-                try { await Engine.InstallAsync(); Checked(); } finally { engineBusy = false; }
+                while ((working.Count > 0 || reading is not null || engineBusy) && !closing && Waiting()) await Task.Delay(400);
+                if (closing || !Waiting()) { newer = false; return; }
+                updating = engineBusy = true;
+                try { await Engine.InstallAsync(); Checked(); } finally { updating = engineBusy = false; }
                 Engine.LookAgain();
             }
         }
         catch (Exception e) when (e is EngineException or IOException or HttpRequestException or OperationCanceledException or System.ComponentModel.Win32Exception or UnauthorizedAccessException or InvalidDataException) { newer = false; }
         finally
         {
-            updating = false;
+            retryLooking = false;
             foreach (var (item, error) in retrying.ToArray())
             {
-                if (item.State != ItemState.Queued) continue;   // paused or canceled while it waited
-                if (newer && !item.Gone) { item.WaitNote = null; item.State = ItemState.Queued; }
+                item.WaitNote = null;
+                // Paused or taken off the list while it waited: it stays as the user left it (Undo brings it back paused).
+                if (item.State != ItemState.Queued || item.Gone) continue;
+                if (newer) item.State = ItemState.Queued;
                 else Fail(item, error);
             }
             retrying.Clear();
@@ -733,10 +778,11 @@ public sealed class MainViewModel : Observable
 
     // ---- many failed -----------------------------------------------------------------------------------------------
 
-    public bool HasManyFailed => Items.Count(i => i.State == ItemState.Failed && !i.Gone) > 1;
-    /// <summary>Every row that did not work goes back in the queue, oldest first.</summary>
+    public bool HasManyFailed => Items.Count(i => i.State == ItemState.Failed && !i.Gone) + older.Count(o => (ItemState)o.State == ItemState.Failed) > 1;
+    /// <summary>Every row that did not work goes back in the queue, oldest first, those not yet shown too.</summary>
     public void TryAllAgain()
     {
+        if (older.Any(o => (ItemState)o.State == ItemState.Failed)) ShowOlder();
         foreach (var item in Items.Where(i => i.State == ItemState.Failed && !i.Gone).ToArray()) { item.Error = null; item.Req.Retried = false; item.State = ItemState.Queued; }
         Pump(); SaveSoon();
     }
@@ -1005,7 +1051,7 @@ public sealed class MainViewModel : Observable
     private async Task ReadHelpers()
     {
         string? deno = Engine.HasDeno ? await Engine.DenoVersionAsync() : null, ffmpeg = Engine.HasFfmpeg ? await Engine.FfmpegVersionAsync() : null;
-        string Say(string name, string? version, bool has, bool own) => !has ? name + " missing" : name + " " + (version ?? "") + (own ? "" : " (yours)");
+        string Say(string name, string? version, bool has, bool own) => !has ? name + " not here yet" : name + " " + (version ?? "") + (own ? "" : " (yours)");
         HelpersText = Say("deno", deno, Engine.HasDeno, Engine.OwnsDeno) + " · " + Say("ffmpeg", ffmpeg, Engine.HasFfmpeg, Engine.OwnsFfmpeg);
     }
 
@@ -1019,7 +1065,9 @@ public sealed class MainViewModel : Observable
             // A copy found elsewhere on the PC is left alone: the app fetches its own and uses that from then on.
             bool quiet = working.Count == 0 && reading is null && !updating;
             // The helpers too, when they are the app's own and nothing is running (a running engine holds them open).
-            if (quiet) await FreshenHelpers();
+            // Counted as looked at only when they were; a busy day leaves them for the next quiet moment.
+            if (quiet) { await FreshenHelpers(); saved.HelpersChecked = DateTimeOffset.UtcNow.ToUnixTimeSeconds(); SaveSoon(); }
+            quiet = working.Count == 0 && reading is null && !updating;   // the helpers took a while: look again
             if (have == newest && Engine.OwnsYtDlp) { Checked(); return "the newest"; }
             // The engine cannot be replaced while it runs. Today's look is not counted as done, so it comes round
             // again the moment the last download ends.
@@ -1064,7 +1112,8 @@ public sealed class MainViewModel : Observable
     public async void FreshenDaily()
     {
         if (Demo.On || Demo.Checking || engineBusy || closing) return;
-        if (DateTimeOffset.UtcNow.ToUnixTimeSeconds() - saved.EngineChecked < 24 * 3600) return;
+        long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        if (now - saved.EngineChecked < 24 * 3600 && now - saved.HelpersChecked < 24 * 3600) return;
         engineBusy = true;
         await Freshen();
         engineBusy = false;
