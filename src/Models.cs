@@ -56,6 +56,10 @@ public sealed class DownloadItem : Observable
     public bool NeedsTitle;
     /// <summary>Canceled or removed: out of the queue and out of the saved list at once, even while its row folds away.</summary>
     public bool Gone;
+    /// <summary>Counts the times the row has been taken off or put back, so a fold that was undone does not remove it.</summary>
+    public int Leaving;
+    /// <summary>The removal can no longer be undone: what the download had half-made is to be deleted.</summary>
+    public bool Forgotten;
     /// <summary>How many clock ticks in a row the engine has had nothing left to download.</summary>
     public int Quiet;
 

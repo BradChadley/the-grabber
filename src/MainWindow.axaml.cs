@@ -17,6 +17,8 @@ public partial class MainWindow : Window
     {
         InitializeComponent();
         DataContext = vm;
+        // A check or a picture of the app opens behind whatever the person at the PC is doing, and takes no typing from them.
+        if (Demo.On || Demo.Checking) ShowActivated = false;
         // The window is as tall as what is in it: short with only the name and the box, growing as a link's card or
         // the list of downloads eases in (it follows them frame by frame), up to nearly the height of the screen, past
         // which the page scrolls. Only the width is the user's to set, and only that is remembered.
@@ -26,7 +28,7 @@ public partial class MainWindow : Window
         vm.PropertyChanged += (_, e) =>
         {
             // A drag of the window's edge switches the fitting off; the next change on screen switches it back on.
-            if (e.PropertyName is nameof(MainViewModel.HasLink) or nameof(MainViewModel.HasInfo) or nameof(MainViewModel.HasItems) or nameof(MainViewModel.More) or nameof(MainViewModel.Picking) or nameof(MainViewModel.HasError))
+            if (e.PropertyName is nameof(MainViewModel.HasLink) or nameof(MainViewModel.HasInfo) or nameof(MainViewModel.HasItems) or nameof(MainViewModel.More) or nameof(MainViewModel.Picking) or nameof(MainViewModel.HasError) or nameof(MainViewModel.HasUndoNote))
                 if (WindowState == WindowState.Normal && SizeToContent != SizeToContent.Height) SizeToContent = SizeToContent.Height;
         };
         SizeChanged += (_, _) => KeepOnScreen();
@@ -117,6 +119,9 @@ public partial class MainWindow : Window
         if (e.Key == Key.Escape && settingsOpen) { ShowSettings(false); e.Handled = true; }
         else if (e.Key == Key.Escape && vm.HasText) { vm.Clear(); LinkBox.Focus(); e.Handled = true; }
         else if (e.Key == Key.Enter && vm.HasInfo && LinkBox.IsFocused) { vm.Download(); e.Handled = true; }
+        // Ctrl+Z belongs to the link box while there is text being worked on in it; otherwise it takes back the last
+        // thing removed (a cleared link, a row taken off the list, a canceled download).
+        else if (e.Key == Key.Z && e.KeyModifiers == KeyModifiers.Control && vm.CanUndo && !(LinkBox.IsFocused && vm.HasText)) { e.Handled = true; UndoLast(); }
         else if (e.Key == Key.V && e.KeyModifiers == KeyModifiers.Control)
         {
             // Ctrl+V anywhere in the window lands in the link box. Several links on separate lines are kept apart
@@ -134,6 +139,8 @@ public partial class MainWindow : Window
     private void MaximizeClick(object? sender, RoutedEventArgs e) => WindowState = WindowState == WindowState.Maximized ? WindowState.Normal : WindowState.Maximized;
     private void CloseClick(object? sender, RoutedEventArgs e) => Close();
     private void ClearClick(object? sender, RoutedEventArgs e) { vm.Clear(); LinkBox.Focus(); }
+    private void UndoClick(object? sender, RoutedEventArgs e) => UndoLast();
+    private void UndoLast() { if (vm.Undo()) { LinkBox.Focus(); LinkBox.CaretIndex = vm.LinkText.Length; } }
     private void UseClipClick(object? sender, RoutedEventArgs e) => vm.UseClipboard();
     private async void GetEngineClick(object? sender, RoutedEventArgs e) => await vm.GetEngine();
     private void ChoiceClick(object? sender, RoutedEventArgs e) { if ((sender as Control)?.DataContext is Choice choice) vm.Pick(choice); }
@@ -252,7 +259,20 @@ internal static class Demo
         Note($"read {watch.ElapsedMilliseconds} ms | {(vm.HasInfo ? $"{vm.Title} | {vm.Detail} | {string.Join(", ", vm.Choices.Select(c => c.Label + " " + c.Sub))} | {vm.GoNote}" : "ERROR " + vm.Error)}");
         await Task.Delay(1500); Snap("read");
         if (!vm.HasInfo) { window.Close(); return; }
+        string? act = Environment.GetEnvironmentVariable("GRAB_ACT") is { Length: > 0 } a ? a : null;
+        if (act == "undo")
+        {
+            // Clear the box as Escape does, then take it back as Ctrl+Z does: the link has to be read again and shown.
+            vm.Clear(); Note($"cleared | text '{vm.LinkText}' | card {vm.HasInfo} | {vm.UndoNote} | can undo {vm.CanUndo}");
+            await Task.Delay(900); Snap("cleared");
+            bool text = vm.Undo(); var back = System.Diagnostics.Stopwatch.StartNew();
+            while (!vm.HasInfo && !vm.HasError && back.Elapsed < TimeSpan.FromSeconds(120)) await Task.Delay(25);
+            Note($"undid the clear | went to the box {text} | text back {vm.LinkText == link} | card {vm.HasInfo} | can undo {vm.CanUndo}");
+            if (!vm.HasInfo) { window.Close(); return; }
+        }
+        if (Environment.GetEnvironmentVariable("GRAB_TYPE") is { Length: > 0 } type && Array.IndexOf(vm.TypeOptions, vm.TypeOptions.FirstOrDefault(o => o.Contains(type, StringComparison.OrdinalIgnoreCase))) is >= 0 and var option) { vm.SetType(option); Note($"type {vm.TypeText}"); }
         if (Environment.GetEnvironmentVariable("GRAB_PICK") is { Length: > 0 } pick && vm.Choices.FirstOrDefault(c => c.Label == pick) is { } choice) vm.Pick(choice);
+        Note($"chosen | {string.Join(", ", vm.Choices.Select(c => (c.IsOn ? "*" : "") + c.Label + " " + c.Sub))} | {vm.GoNote}");
         if (Environment.GetEnvironmentVariable("GRAB_TRIM") is { Length: > 0 }) { vm.TrimLo = 0.25; vm.TrimHi = 0.75; }
         // GRAB_ITEMS=1,3: of a playlist, take only those videos (the way a person would untick the rest).
         if (Environment.GetEnvironmentVariable("GRAB_ITEMS") is { Length: > 0 } items && vm.Entries.Count > 0)
@@ -264,7 +284,8 @@ internal static class Demo
             await Task.Delay(700); Snap("picked");
         }
         vm.Download(); watch.Restart();
-        bool first = true, snapped = false; string? act = Environment.GetEnvironmentVariable("GRAB_ACT") is { Length: > 0 } a ? a : null;
+        bool first = true, snapped = false;
+        string Folder() => string.Join(", ", Directory.EnumerateFileSystemEntries(vm.SaveDir).Select(e => Directory.Exists(e) ? $"{Path.GetFileName(e)}\\ ({Directory.EnumerateFiles(e).Count()} files, {Directory.EnumerateFiles(e).Sum(f => new FileInfo(f).Length) >> 20} MB)" : Path.GetFileName(e)).DefaultIfEmpty("nothing"));
         while (vm.Items.Any(i => i.State is not (ItemState.Done or ItemState.Failed)) && watch.Elapsed < TimeSpan.FromSeconds(600))
         {
             await Task.Delay(25);
@@ -282,12 +303,28 @@ internal static class Demo
                     await Task.Delay(1500); Snap("paused");
                     vm.First(target); Note("resumed");
                 }
+                else if (what == "undo")
+                {
+                    // Cancel a third of the way in, look at what is kept, take the cancel back, resume to the end.
+                    vm.Second(target); Note($"canceled {watch.ElapsedMilliseconds} ms | {vm.UndoNote}");
+                    await Task.Delay(2500); Snap("canceled");
+                    Note($"kept for undo: {Folder()} | rows {vm.Items.Count} | state {target.State}");
+                    vm.Undo();
+                    await Task.Delay(1200); Snap("undone");
+                    Note($"undid the cancel | rows {vm.Items.Count} | {target.State} | {target.Meta} | {target.First} {target.Second} | picture {target.Thumb is not null}");
+                    vm.First(target); Note("resumed");
+                }
                 else
                 {
+                    // A cancel that is not taken back: once it can no longer be undone (2 s here, a minute for real), nothing may be left.
+                    MainViewModel.UndoSeconds = 2;
                     vm.Second(target); Note($"canceled {watch.ElapsedMilliseconds} ms");
-                    await Task.Delay(3000);
-                    Note("left in the folder: " + string.Join(", ", Directory.EnumerateFileSystemEntries(vm.SaveDir).Select(Path.GetFileName).DefaultIfEmpty("nothing")));
-                    Note("rows left: " + vm.Items.Count);
+                    await Task.Delay(1000);
+                    Note("while it can still be undone: " + Folder());
+                    await Task.Delay(6000);
+                    Note("left in the folder: " + Folder());
+                    Note("rows left: " + vm.Items.Count + " | can undo " + vm.CanUndo);
+                    Note("small pictures left: " + (Directory.Exists(Engine.ThumbDir) ? Directory.EnumerateFiles(Engine.ThumbDir).Count() : 0) + " | link details left: " + Directory.EnumerateFiles(Engine.CacheDir, "*.json").Count());
                 }
             }
         }
@@ -321,10 +358,11 @@ internal static class Demo
         if (Environment.GetEnvironmentVariable("GRAB_AUTO") is { Length: > 0 } link) { Check(window, vm, link); return; }
         if (State is null) return;
         var info = new VideoInfo { Url = "https://www.youtube.com/watch?v=k3Xample", Title = "Building a cabin in the woods, start to finish", By = "Northline Outdoors", Duration = 1541, Site = "Youtube", HasSubs = true, AudioBytes = 24L << 20 };
-        info.Video.AddRange([(2160, 1900L << 20, false, true, 30), (1080, 507L << 20, true, true, 30), (720, 190L << 20, true, true, 30), (480, 90L << 20, true, true, 30)]);
-        if (State is "link" or "more" or "going" or "settings") { vm.LinkText = info.Url; vm.Show(info, null); }
+        info.Video.AddRange([(2160, 1900L << 20, Kinds.Vp9, true, 30), (1080, 507L << 20, Kinds.Avc, true, 30), (720, 190L << 20, Kinds.Avc, true, 30), (480, 90L << 20, Kinds.Avc, true, 30)]);
+        if (State is "link" or "more" or "going" or "settings" or "undo") { vm.LinkText = info.Url; vm.Show(info, null); }
         if (State == "more") { vm.More = true; vm.TrimLo = 0.18; vm.TrimHi = 0.66; }
         if (State == "going") vm.DemoRows();
+        if (State == "undo") { vm.DemoRows(); vm.Remove(vm.Items[1]); }
         if (State == "settings") { vm.DemoRows(); vm.DemoEngine(); window.ShowSettings(true); }
         if (State == "list")
         {

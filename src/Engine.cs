@@ -15,7 +15,7 @@ public sealed class Request
     public string? InfoFile { get; set; }
     /// <summary>0 = sound only, <see cref="Best"/> = the best there is, otherwise the tallest picture wanted.</summary>
     public int Height { get; set; }
-    /// <summary>Video: "mp4" or "orig". Sound: "mp3", "m4a" or "orig".</summary>
+    /// <summary>Video: "mp4", "webm" (the smallest file) or "orig". Sound: "mp3", "m4a" or "orig".</summary>
     public string Type { get; set; } = "mp4";
     public bool Subs { get; set; }
     public bool Sponsors { get; set; }
@@ -46,8 +46,24 @@ public sealed class VideoInfo
     public string? InfoFile;
     /// <summary>More than one link pasted at once: nothing is read ahead, each is fetched when its turn comes.</summary>
     public string[]? Batch;
-    public readonly List<(int Height, long Bytes, bool Avc, bool Exact, double Fps)> Video = [];
-    public long AudioBytes;
+    /// <summary>Kind is how the picture is packed, as one of the numbers in <see cref="Kinds"/>.</summary>
+    public readonly List<(int Height, long Bytes, int Kind, bool Exact, double Fps)> Video = [];
+    /// <summary>The fullest sound there is, and the fullest of the two kinds the file types ask for by name (0 when the site has none).</summary>
+    public long AudioBytes, OpusBytes, AacBytes;
+}
+
+/// <summary>
+/// How a video's picture is packed, in the order yt-dlp ranks them. The newer the kind, the smaller the file for the
+/// same picture, and the fewer old players know it: H.264 plays everywhere, AV1 is the smallest.
+/// </summary>
+public static class Kinds
+{
+    public const int Other = 1, Avc = 2, Hevc = 3, Vp9 = 4, Av1 = 5;
+    public static int Of(string codec)
+    {
+        bool Is(string s) => codec.StartsWith(s, StringComparison.OrdinalIgnoreCase);
+        return Is("av01") || Is("av1") ? Av1 : Is("vp09") || Is("vp9") ? Vp9 : Is("hev") || Is("hvc") || Is("h265") ? Hevc : Is("avc") || Is("h264") ? Avc : Other;
+    }
 }
 
 public sealed class EngineException(string message, string? raw = null) : Exception(message)
@@ -61,8 +77,10 @@ public static class Engine
 {
     public static readonly string DataDir = Environment.GetEnvironmentVariable("GRAB_DATA") is { Length: > 0 } custom ? custom
         : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "TheGrabber");
-    // The engine is a program, not the user's data: it stays in the one real place even when a check points the data elsewhere.
-    public static readonly string BinDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "TheGrabber", "bin");
+    // The engine is a program, not the user's data: it stays in the one real place even when a check points the data
+    // elsewhere. Only a check of the first run on a PC that has nothing (GRAB_BIN) gives it an empty place of its own.
+    public static readonly string BinDir = Environment.GetEnvironmentVariable("GRAB_BIN") is { Length: > 0 } bin ? bin
+        : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "TheGrabber", "bin");
     public static readonly string CacheDir = Path.Combine(DataDir, "cache");
     public static readonly string ThumbDir = Path.Combine(DataDir, "thumbs");
     // The unpacked build: the same yt-dlp, but it does not unpack itself on every start (measured 0.47 s against 1.3 s).
@@ -70,6 +88,8 @@ public static class Engine
     public const string YtDlpLatest = "https://github.com/yt-dlp/yt-dlp/releases/latest";
     // The ffmpeg build yt-dlp's own makers publish for it.
     public const string FfmpegDownload = "https://github.com/yt-dlp/FFmpeg-Builds/releases/latest/download/ffmpeg-master-latest-win64-gpl.zip";
+    // The program yt-dlp runs YouTube's own page code with; without it YouTube links read poorly or not at all.
+    public const string DenoDownload = "https://github.com/denoland/deno/releases/latest/download/deno-x86_64-pc-windows-msvc.zip";
     private static readonly string YtDlpDir = Path.Combine(BinDir, "yt-dlp");
 
     // ---- signing in ----------------------------------------------------------------------------------------------
@@ -140,6 +160,15 @@ public static class Engine
     public static void LookAgain() => looked = false;
     public static string? YtDlp { get { Look(); return ytDlp; } }
     public static bool HasFfmpeg { get { Look(); return ffmpegDir is not null; } }
+    public static bool HasDeno { get { Look(); return deno is not null; } }
+    /// <summary>YouTube is the one site whose links need deno.</summary>
+    public static bool NeedsDeno(string link)
+    {
+        if (!Uri.TryCreate(link, UriKind.Absolute, out var uri)) return false;
+        string host = uri.Host;
+        bool Is(string site) => host.Equals(site, StringComparison.OrdinalIgnoreCase) || host.EndsWith("." + site, StringComparison.OrdinalIgnoreCase);
+        return Is("youtube.com") || Is("youtu.be") || Is("youtube-nocookie.com");
+    }
     /// <summary>True when the engine in use is this app's own copy, not one found elsewhere on the PC.</summary>
     public static bool OwnsYtDlp => YtDlp is { } path && path.StartsWith(BinDir, StringComparison.OrdinalIgnoreCase);
 
@@ -277,8 +306,13 @@ public static class Engine
                 if (bytes == 0) bytes = (long)Num(f, "filesize_approx");
                 if (bytes == 0) bytes = (long)(Num(f, "tbr") * 125 * info.Duration);
                 int height = (int)Num(f, "height");
-                if (v != "none" && height > 0) info.Video.Add((height, bytes, v.StartsWith("avc", StringComparison.Ordinal), exact, Num(f, "fps")));
-                else if (v == "none" && a != "none" && bytes > info.AudioBytes) info.AudioBytes = bytes;
+                if (v != "none" && height > 0) info.Video.Add((height, bytes, Kinds.Of(v), exact, Num(f, "fps")));
+                else if (v == "none" && a != "none")
+                {
+                    info.AudioBytes = Math.Max(info.AudioBytes, bytes);
+                    if (a.StartsWith("opus", StringComparison.OrdinalIgnoreCase)) info.OpusBytes = Math.Max(info.OpusBytes, bytes);
+                    else if (a.StartsWith("mp4a", StringComparison.OrdinalIgnoreCase) || a.StartsWith("aac", StringComparison.OrdinalIgnoreCase)) info.AacBytes = Math.Max(info.AacBytes, bytes);
+                }
             }
         return info;
     }
@@ -341,12 +375,23 @@ public static class Engine
             // MP4 that plays everywhere: at the size asked for, prefer the picture and sound kinds every player knows,
             // and put the result in an MP4 even when the site hands over one ready-made file of another kind.
             if (r.Type == "mp4") a.AddRange(["-S", height + ",vcodec:h264,acodec:aac", "--merge-output-format", "mp4", "--remux-video", "mp4"]);
+            // The smallest file: at the size asked for, the newest picture kind the site has (AV1, then VP9), which is
+            // a third to a half smaller than H.264 for the same picture, with Opus sound, in a WebM. A site that has
+            // only the older kinds cannot be put in a WebM; there the file stays an MP4.
+            else if (r.Type == "webm") a.AddRange(["-S", height + ",vcodec:av01,acodec:opus", "--merge-output-format", "webm/mp4"]);
             else a.AddRange(["-S", height]);
             if (r.Subs) a.AddRange(["--embed-subs", "--write-subs", "--write-auto-subs", "--sub-langs", "en.*,en"]);
         }
         if (r.Sponsors) a.AddRange(["--sponsorblock-remove", "sponsor"]);
         if (r.Start > 0 || r.End > 0)
-            a.AddRange(["--download-sections", $"*{r.Start:0.##}-{(r.End > 0 ? r.End.ToString("0.##") : "inf")}", "--force-keyframes-at-cuts"]);
+        {
+            a.AddRange(["--download-sections", $"*{r.Start:0.##}-{(r.End > 0 ? r.End.ToString("0.##") : "inf")}"]);
+            // A cut at the exact second means making the picture anew around the cut. For the smallest-file kinds that
+            // is far too slow (measured on a five-minute part: a quarter of it made in over two minutes, against the
+            // whole of it in three when copied), so there the part is copied as it is and starts at the picture's
+            // nearest whole frame before the mark, a few seconds early at most.
+            if (r.Height == 0 || r.Type != "webm") a.Add("--force-keyframes-at-cuts");
+        }
         if (useInfo && r.InfoFile is not null) a.AddRange(["--load-info-json", r.InfoFile]);
         else a.AddRange(["--", r.Url]);
         return a;
@@ -396,7 +441,7 @@ public static class Engine
 
     // ---- getting and renewing the engine --------------------------------------------------------------------------
 
-    private static Task? installing, installingFfmpeg;
+    private static Task? installing, installingFfmpeg, installingDeno;
     private static readonly object installs = new();
 
     /// <summary>
@@ -455,6 +500,33 @@ public static class Engine
                 lock (swap) { foreach (string n in names) File.Move(Path.Combine(BinDir, n + ".new"), Path.Combine(BinDir, n), true); looked = false; }
             }
             finally { TryDelete(zip); foreach (string n in names) TryDelete(Path.Combine(BinDir, n + ".new")); }
+        });
+    }
+
+    /// <summary>
+    /// Fetches deno for a PC that does not have it, from its makers' own releases. It is checked against the checksum
+    /// they publish beside it before it is given its real name, so a damaged download is never run.
+    /// </summary>
+    public static Task InstallDenoAsync(IProgress<double>? progress)
+    {
+        lock (installs) return installingDeno is { IsCompleted: false } ? installingDeno : installingDeno = Task.Run(async () =>
+        {
+            Directory.CreateDirectory(BinDir);
+            string zip = Path.Combine(BinDir, "deno.zip.part"), fresh = Path.Combine(BinDir, "deno.exe.new");
+            try
+            {
+                using var limit = new CancellationTokenSource(TimeSpan.FromMinutes(15));
+                await Fetch(DenoDownload, zip, progress, limit.Token);
+                string stated = await Net.Http.GetStringAsync(DenoDownload + ".sha256sum", limit.Token);
+                string have;
+                await using (var read = File.OpenRead(zip)) have = Convert.ToHexString(await System.Security.Cryptography.SHA256.HashDataAsync(read, limit.Token));
+                if (!stated.Contains(have, StringComparison.OrdinalIgnoreCase)) throw new InvalidDataException("The deno download does not match its makers' checksum.");
+                using (var archive = ZipFile.OpenRead(zip))
+                    (archive.GetEntry("deno.exe") ?? throw new InvalidDataException("The download did not hold deno.")).ExtractToFile(fresh, true);
+                if (new FileInfo(fresh).Length < 10 << 20) throw new InvalidDataException("The download did not hold deno.");
+                lock (swap) { File.Move(fresh, Path.Combine(BinDir, "deno.exe"), true); looked = false; }
+            }
+            finally { TryDelete(zip); TryDelete(fresh); }
         });
     }
 
@@ -619,10 +691,15 @@ public static class Engine
     }
 
     /// <summary>Clears what a crash can leave in the cache: link details no download still needs, and any private copy of a cookies file.</summary>
-    public static void SweepCache(HashSet<string> needed)
+    public static void SweepCache(HashSet<string> needed, HashSet<string> rows, DateTime before)
     {
         try
         {
+            // Small pictures of rows that are no longer in the list (the app was lost between a removal and its cleanup).
+            // Only ones from before this start: a download begun a moment ago is writing its own right now.
+            if (Directory.Exists(ThumbDir))
+                foreach (string file in Directory.EnumerateFiles(ThumbDir, "*.jpg"))
+                    if (!rows.Contains(Path.GetFileNameWithoutExtension(file)) && File.GetLastWriteTime(file) < before) TryDelete(file);
             foreach (string file in Directory.EnumerateFiles(CacheDir, "*.json")) if (!needed.Contains(file)) TryDelete(file);
             foreach (string file in Directory.EnumerateFiles(CacheDir, "cookies-*.txt")) TryDelete(file);
         }

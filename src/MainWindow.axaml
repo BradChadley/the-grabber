@@ -30,6 +30,14 @@
           </Grid>
         </Border>
 
+        <!-- What was just removed, with the way to take it back. It stays a few seconds; Ctrl+Z works for a minute. -->
+        <l:Reveal IsOpen="{Binding HasUndoNote}">
+          <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,10,0,0" Spacing="6">
+            <TextBlock Classes="muted" Text="{Binding UndoNote}" FontSize="14" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" MaxWidth="520" />
+            <Button Classes="link main" Content="Undo" Click="UndoClick" ToolTip.Tip="Ctrl+Z" />
+          </StackPanel>
+        </l:Reveal>
+
         <!-- A link waiting on the clipboard is offered, never read on its own. -->
         <l:Reveal IsOpen="{Binding HasClip}">
           <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,10,0,0" Spacing="6">

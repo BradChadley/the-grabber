@@ -14,8 +14,10 @@ internal static class Program
         Mark("main");
         Store.Off = Demo.On;
         // One The Grabber at a time: a second start just brings the first to the front.
-        using var one = new Mutex(true, "Local\\TheGrabber-" + (Demo.On ? "demo" : "app"), out bool mine);
-        if (!mine && !Demo.On) { Native.ShowExisting("The Grabber"); return 0; }
+        // (A check runs on scratch data beside the real app, so it does not count as the one.)
+        bool real = !Demo.On && !Demo.Checking;
+        using var one = new Mutex(true, "Local\\TheGrabber-" + (Demo.On ? "demo" : Demo.Checking ? "check" : "app"), out bool mine);
+        if (!mine && real) { Native.ShowExisting("The Grabber"); return 0; }
         Reveal.Still = !Native.AnimationsOn();
         // Drawn on the processor unless asked otherwise: for a window this small it is as smooth, opens sooner,
         // and leaves the graphics card's libraries (tens of MB) out of memory.

@@ -9,7 +9,7 @@ public sealed class MainViewModel : Observable
 {
     private const int AtOnce = 3, Keep = 200, FirstShown = 25;
     private readonly Saved saved;
-    private readonly DispatcherTimer clock, saver, typing;
+    private readonly DispatcherTimer clock, saver, typing, forgetter;
     private CancellationTokenSource? reading;
     private VideoInfo? info;
     private string? usedLink;
@@ -40,6 +40,8 @@ public sealed class MainViewModel : Observable
         saver.Tick += (_, _) => { saver.Stop(); SaveNow(); };
         typing = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(220) };
         typing.Tick += (_, _) => { typing.Stop(); ReadLink(); };
+        forgetter = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromSeconds(1) };
+        forgetter.Tick += (_, _) => Forget();
         foreach (var s in saved.Items)
         {
             if (Items.Count >= FirstShown) { older.Add(s); continue; }
@@ -66,6 +68,8 @@ public sealed class MainViewModel : Observable
         {
             if (!Set(ref linkText, value ?? "")) return;
             Raise(nameof(HasText));
+            // New text in the box: the link that was cleared before it is no longer something to bring back.
+            if (!undoing && linkText.Length > 0) foreach (var old in undo.Where(u => u.Text is not null).ToArray()) Forget(old);
             // What is shown belongs to the old text. It goes at once, not when the next read starts, so Download can
             // never act on a link that is no longer in the box.
             typing.Stop(); Drop();
@@ -153,12 +157,12 @@ public sealed class MainViewModel : Observable
     private bool AudioOnly => Choices.FirstOrDefault(c => c.IsOn)?.Height == 0;
     public string TypeText => AudioOnly
         ? saved.AudioType switch { "m4a" => "M4A", "orig" => "As the site has it", _ => "MP3, plays everywhere" }
-        : saved.VideoType == "orig" ? "As the site has it, best quality" : "MP4, plays everywhere";
-    public string[] TypeOptions => AudioOnly ? ["MP3, plays everywhere", "M4A", "As the site has it"] : ["MP4, plays everywhere", "As the site has it, best quality"];
+        : saved.VideoType switch { "orig" => "As the site has it, best quality", "webm" => "Smallest file (WebM)", _ => "MP4, plays everywhere" };
+    public string[] TypeOptions => AudioOnly ? ["MP3, plays everywhere", "M4A", "As the site has it"] : ["MP4, plays everywhere", "Smallest file (WebM)", "As the site has it, best quality"];
     public void SetType(int option)
     {
         if (AudioOnly) saved.AudioType = option switch { 1 => "m4a", 2 => "orig", _ => "mp3" };
-        else saved.VideoType = option == 1 ? "orig" : "mp4";
+        else saved.VideoType = option switch { 1 => "webm", 2 => "orig", _ => "mp4" };
         Raise(nameof(TypeText)); Sizes(); SaveSoon();
     }
 
@@ -176,7 +180,15 @@ public sealed class MainViewModel : Observable
         }
     }
 
+    /// <summary>The user emptied the link box (Escape or Clear). Undo puts the link back.</summary>
     public void Clear()
+    {
+        string had = linkText.Trim();
+        Reset();
+        if (had.Length > 0) Push(new Undone { Text = had, Note = "Cleared the link" });
+    }
+
+    private void Reset()
     {
         typing.Stop(); Drop();
         if (linkText.Length > 0) { linkText = ""; Raise(nameof(LinkText)); Raise(nameof(HasText)); }
@@ -193,6 +205,7 @@ public sealed class MainViewModel : Observable
         // The same needs whether it is one link, several, or a list.
         if (Engine.YtDlp is null) { Fail("The download engine (yt-dlp) is not on this PC yet.", canGet: true); return; }
         if (!Engine.HasFfmpeg) { Fail("ffmpeg is not on this PC. The Grabber needs it to join picture and sound.", canGet: true); return; }
+        if (!Engine.HasDeno && links.Any(Engine.NeedsDeno)) { Fail("YouTube links need a helper (deno) that is not on this PC yet.", canGet: true); return; }
         if (links.Length > 1)
         {
             Show(new VideoInfo { Batch = links, Title = $"{links.Length} links", By = string.Join(", ", links.Select(l => new Uri(l).Host.Replace("www.", "")).Distinct().Take(3)) }, null);
@@ -248,6 +261,11 @@ public sealed class MainViewModel : Observable
             {
                 Error = "Getting ffmpeg";
                 await Engine.InstallFfmpegAsync(new Progress<double>(part => Error = $"Getting ffmpeg, {part * 100:0}%"));
+            }
+            if (!Engine.HasDeno)
+            {
+                Error = "Getting deno, which YouTube links need";
+                await Engine.InstallDenoAsync(new Progress<double>(part => Error = $"Getting deno, which YouTube links need, {part * 100:0}%"));
             }
             HasError = false; IsReading = Links(linkText).Length == 1; ReadLink();
         }
@@ -349,13 +367,17 @@ public sealed class MainViewModel : Observable
                 int cap = c.Height, at = info.Video.Where(v => v.Height <= cap).Select(v => v.Height).DefaultIfEmpty(0).Max();
                 var fits = info.Video.Where(v => v.Height == at).ToList();
                 // The same choice the engine will make: the common kind when MP4 is wanted and it exists at this size.
-                var avc = fits.Where(v => v.Avc).ToList();
+                var avc = fits.Where(v => v.Kind == Kinds.Avc).ToList();
                 if (saved.VideoType == "mp4" && avc.Count > 0) fits = avc;
+                // For the smallest file it takes the newest kind there is at this size (AV1, then VP9, and so on down).
+                else if (saved.VideoType == "webm" && fits.Count > 0) { int newest = fits.Max(v => v.Kind); fits = fits.Where(v => v.Kind == newest).ToList(); }
                 var stated = fits.Where(v => v.Exact).ToList();
                 if (stated.Count > 0) fits = stated;
                 // Among those, the engine takes the smoothest (most frames a second), then the fullest.
                 bytes = fits.Count > 0 ? fits.OrderByDescending(v => v.Fps).ThenByDescending(v => v.Bytes).First().Bytes : 0;
-                if (bytes > 0) bytes += info.AudioBytes;
+                // The sound that goes with it: the kind the file type asks for when the site has it, else the fullest.
+                long voice = saved.VideoType switch { "webm" when info.OpusBytes > 0 => info.OpusBytes, "mp4" when info.AacBytes > 0 => info.AacBytes, _ => info.AudioBytes };
+                if (bytes > 0) bytes += voice;
             }
             c.Bytes = (long)(bytes * part);
             string kind = c.Height == 0 ? (saved.AudioType switch { "m4a" => "M4A", "orig" => "Sound", _ => "MP3" }) : "Video";
@@ -406,7 +428,7 @@ public sealed class MainViewModel : Observable
         usedLink = read.Batch is null ? read.Url : null;
         // The details file now belongs to the download.
         info = null;
-        Clear();
+        Reset();
         Pump(); SaveSoon();
     }
 
@@ -487,7 +509,9 @@ public sealed class MainViewModel : Observable
         }
         finally { working.Remove(item); }
 
-        if (item.Gone && !done) Clean(item);
+        // Canceled: it rests, paused, with its working folder as it is, so Undo can bring it back and Resume can carry
+        // on. The folder goes only when the cancel can no longer be undone.
+        if (item.Gone && !done) { item.State = ItemState.Paused; if (item.Forgotten) Clean(item); }
         else if (done)
         {
             item.When = DateTime.Now; item.Error = null;
@@ -559,27 +583,107 @@ public sealed class MainViewModel : Observable
     }
 
     /// <summary>
-    /// Takes a row off the list. If it was still downloading, that is a cancel: its engine is stopped and its working
-    /// folder, which holds only its own half-made files, is deleted. Finished files are never touched.
+    /// Takes a row off the list. If it was still downloading, that is a cancel: its engine is stopped. Nothing is
+    /// deleted yet, so Undo can bring the row back as it was; what it had half-made (its working folder, which holds
+    /// only its own files) goes when the removal is forgotten. Finished files are never touched.
     /// </summary>
     public void Remove(DownloadItem item)
     {
         if (item.Gone) return;
+        bool unfinished = item.State is not (ItemState.Done or ItemState.Failed);
         // From this line on the item cannot be started, saved or counted, though its row takes a moment to fold away.
         item.Gone = true;
-        item.StopFor ??= ItemState.Failed;
+        item.StopFor ??= ItemState.Paused;
         if (item.Proc is { } p) Engine.Kill(p);
-        if (item.State != ItemState.Done) { Owe(item.Id, item.Req.Dir); if (!working.Contains(item)) Clean(item); }
-        Engine.TryDelete(item.Req.InfoFile);
+        // The cleanup is written down now and paid later: if the app is closed or lost before then, the next start pays it.
+        if (item.State != ItemState.Done) Owe(item.Id, item.Req.Dir);
+        int at = Items.IndexOf(item), leaving = ++item.Leaving;
         item.Shown = false;
-        DispatcherTimer.RunOnce(() =>
-        {
-            Items.Remove(item); ListChanged();
-            // Its small picture goes with it: off the disk, and out of memory unless the card above still shows the same one.
-            Engine.TryDelete(Thumbs.PathFor(item.Id));
-            if (item.Thumb is { } picture) { item.Thumb = null; if (picture != Thumb) picture.Dispose(); }
-        }, TimeSpan.FromMilliseconds(320));
+        DispatcherTimer.RunOnce(() => { if (item.Gone && item.Leaving == leaving && Items.Remove(item)) ListChanged(); }, TimeSpan.FromMilliseconds(320));
+        Push(new Undone { Item = item, At = at, Note = (unfinished ? "Canceled " : "Removed ") + Quoted(item.Title) });
         Pump(); SaveSoon();
+    }
+
+    // ---- undo ---------------------------------------------------------------------------------------------------
+
+    /// <summary>One thing that can be taken back: a link cleared from the box, or a row taken off the list.</summary>
+    private sealed class Undone { public string? Text; public DownloadItem? Item; public int At; public string Note = ""; public long Born = Environment.TickCount64; }
+    private readonly List<Undone> undo = [];
+    private bool undoing;
+    private long noteUntil;
+    /// <summary>How long a removal can be taken back, how long the line that says so stays up, and how many are kept.</summary>
+    internal static double UndoSeconds = 60, NoteSeconds = 7;
+    private const int UndoKept = 10;
+
+    public bool CanUndo => undo.Count > 0;
+    private string undoNote = ""; public string UndoNote { get => undoNote; private set => Set(ref undoNote, value); }
+    private bool hasUndoNote; public bool HasUndoNote { get => hasUndoNote; private set => Set(ref hasUndoNote, value); }
+
+    private static string Quoted(string title) => "“" + (title.Length > 44 ? title[..43].TrimEnd() + "…" : title) + "”";
+
+    private void Push(Undone entry)
+    {
+        // One cleared link at a time: an older one has been replaced by this one.
+        if (entry.Text is not null) foreach (var old in undo.Where(u => u.Text is not null).ToArray()) Forget(old);
+        undo.Add(entry);
+        while (undo.Count > UndoKept) Forget(undo[0]);
+        UndoNote = entry.Note; HasUndoNote = true;
+        noteUntil = Environment.TickCount64 + (long)(NoteSeconds * 1000);
+        forgetter.Start();
+    }
+
+    /// <summary>Takes back the last thing removed (Ctrl+Z, or the word Undo). True when a cleared link went back into the box.</summary>
+    public bool Undo()
+    {
+        if (undo.Count == 0 || closing) return false;
+        var last = undo[^1]; undo.RemoveAt(undo.Count - 1);
+        HasUndoNote = false;
+        if (undo.Count == 0) forgetter.Stop();
+        if (last.Text is { } text)
+        {
+            undoing = true;
+            try { LinkText = text; } finally { undoing = false; }
+            return true;
+        }
+        if (last.Item is not { } item || !item.Gone) return false;
+        saved.Cleanup.Remove(item.Id + "|" + item.Req.Dir);
+        item.Gone = false; item.Leaving++;
+        // Back as it was when finished or failed; anything unfinished comes back paused, so Resume carries on from
+        // what it already has. One whose engine is still stopping is set to paused by its own run as it ends.
+        if (item.State is not (ItemState.Done or ItemState.Failed) && !working.Contains(item)) item.State = ItemState.Paused;
+        if (Items.Contains(item)) item.Shown = true;   // still folding away: it opens again from where it is
+        else
+        {
+            Items.Insert(Math.Clamp(last.At, 0, Items.Count), item);
+            ListChanged();
+            Dispatcher.UIThread.Post(() => { if (!item.Gone) item.Shown = true; }, DispatcherPriority.Background);
+        }
+        SaveSoon();
+        return false;
+    }
+
+    /// <summary>Once a second while there is something to take back: lets go of what has become too old, and takes the line down.</summary>
+    private void Forget()
+    {
+        long now = Environment.TickCount64;
+        foreach (var old in undo.Where(u => now - u.Born > UndoSeconds * 1000).ToArray()) Forget(old);
+        if (now > noteUntil || undo.Count == 0) HasUndoNote = false;
+        if (undo.Count == 0) forgetter.Stop();
+    }
+
+    /// <summary>A removal that can no longer be taken back becomes final: now its half-made files, saved link details and small picture go.</summary>
+    private void Forget(Undone entry)
+    {
+        undo.Remove(entry);
+        if (entry.Item is not { } item || !item.Gone || item.Forgotten) return;
+        item.Forgotten = true;
+        // An engine that is still stopping holds its files; its run cleans up as it ends (see Run).
+        if (saved.Cleanup.Contains(item.Id + "|" + item.Req.Dir) && !working.Contains(item)) Clean(item);
+        Engine.TryDelete(item.Req.InfoFile);
+        Engine.TryDelete(Thumbs.PathFor(item.Id));
+        if (Items.Remove(item)) ListChanged();
+        // Its small picture leaves memory too, unless the card above still shows the same one.
+        if (item.Thumb is { } picture) { item.Thumb = null; if (picture != Thumb) picture.Dispose(); }
     }
 
     /// <summary>
@@ -621,6 +725,7 @@ public sealed class MainViewModel : Observable
     public void OpenSaveDir() => Open(saveDir, select: false);
 
     private bool swept;
+    private static readonly DateTime Started = DateTime.Now;
     /// <summary>Row pictures are read from disk after the window is up, off its thread; leftovers of a crash are cleared once.</summary>
     public void LoadThumbs()
     {
@@ -628,11 +733,12 @@ public sealed class MainViewModel : Observable
         var cached = Items.Select(i => i.Req.InfoFile).Concat(older.Select(o => o.Req.InfoFile)).OfType<string>().ToHashSet(StringComparer.OrdinalIgnoreCase);
         if (info?.InfoFile is { } current) cached.Add(current);
         bool sweep = !swept && !Demo.On; swept = true;
+        var rows = Items.Select(i => i.Id).Concat(older.Select(o => o.Id)).ToHashSet();
         if (sweep) PayDebts();
         if (need.Length == 0 && !sweep) return;
         _ = Task.Run(() =>
         {
-            if (sweep) Engine.SweepCache(cached);
+            if (sweep) Engine.SweepCache(cached, rows, Started);
             foreach (var item in need)
                 if (Thumbs.Load(item.Id) is { } picture) Dispatcher.UIThread.Post(() => { if (item.Thumb is null && !item.Gone) item.Thumb = picture; else picture.Dispose(); }, DispatcherPriority.Background);
         });
@@ -775,8 +881,10 @@ public sealed class MainViewModel : Observable
     /// </summary>
     public void Close()
     {
+        // Nothing can be taken back once the app is closed: every removal becomes final first, so its cleanup is in what is saved.
+        foreach (var entry in undo.ToArray()) Forget(entry);
         closing = true;
-        clock.Stop(); typing.Stop(); saver.Stop();
+        clock.Stop(); typing.Stop(); saver.Stop(); forgetter.Stop();
         reading?.Cancel();
         if (info?.InfoFile is { } file) Engine.TryDelete(file);
         foreach (var item in working) { item.StopFor ??= ItemState.Paused; Engine.Kill(item.Proc); }

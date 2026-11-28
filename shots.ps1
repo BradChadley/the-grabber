@@ -1,6 +1,6 @@
 # Draws the app's made-up states into work\shots\*.png for checking its look. Reads nothing from the web or the real list.
 # ./shots.ps1            the debug build        ./shots.ps1 -Exe out\TheGrabber.exe   the native build
-param([string]$Exe = 'src\bin\Debug\net10.0\win-x64\TheGrabber.exe', [string[]]$States = @('empty', 'link', 'more', 'going', 'list', 'settings'))
+param([string]$Exe = 'src\bin\Debug\net10.0\win-x64\TheGrabber.exe', [string[]]$States = @('empty', 'link', 'more', 'going', 'undo', 'list', 'settings'))
 $root = $PSScriptRoot
 $local = Join-Path $PSScriptRoot 'local.ps1'; if (Test-Path $local) { . $local }   # this PC's own paths, not in the repo
 if ($GrabberSdk) { $env:DOTNET_ROOT = $GrabberSdk }   # only the debug build needs a .NET runtime; the native exe does not
