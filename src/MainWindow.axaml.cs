@@ -63,8 +63,11 @@ public partial class MainWindow : Window
             DispatcherTimer.RunOnce(() => { vm.FreshenDaily(); vm.UpdateDaily(); }, TimeSpan.FromSeconds(4));
         };
         // A newer version that is downloaded goes in as the app closes; "Restart now" also opens the app again after.
-        vm.RestartWanted += () => { Updates.ApplyOnExit(restart: true); Close(); };
-        Closed += (_, _) => Updates.ApplyOnExit(restart: false);
+        // Only after the list has been written for the last time, and only if that worked: otherwise the version waits
+        // for the next close, and nothing is lost.
+        bool restart = false;
+        vm.RestartWanted += () => { restart = true; Close(); };
+        Closed += (_, _) => { if (vm.SavedOk) Updates.ApplyOnExit(restart); };
         Closing += (_, _) => { Notice.Hide(Handle); Notice.Release(); Taskbar.Set(Handle, null); Taskbar.Release(); if (WindowState == WindowState.Normal) vm.RememberSize(Width, Height); vm.Close(); };
         AddHandler(KeyDownEvent, KeysDown, RoutingStrategies.Tunnel);
     }
@@ -120,6 +123,8 @@ public partial class MainWindow : Window
     private async void KeysDown(object? sender, KeyEventArgs e)
     {
         if (e.Key == Key.Escape && settingsOpen) { ShowSettings(false); e.Handled = true; }
+        // While Settings is open the screen behind it takes no shortcuts: no paste into the box, no Enter to download.
+        else if (settingsOpen) { if (e.Key is Key.Enter && LinkBox.IsFocused || (e.Key is Key.V or Key.Z) && e.KeyModifiers == KeyModifiers.Control) e.Handled = true; }
         else if (e.Key == Key.Escape && vm.HasText) { vm.Clear(); LinkBox.Focus(); e.Handled = true; }
         else if (e.Key == Key.Enter && vm.HasInfo && LinkBox.IsFocused) { vm.Download(); e.Handled = true; }
         // Ctrl+Z belongs to the link box while there is text being worked on in it; otherwise it takes back the last
@@ -191,8 +196,16 @@ public partial class MainWindow : Window
         if (settingsOpen == open) return;
         settingsOpen = open;
         Scrim.Classes.Set("open", open); Sheet.Classes.Set("open", open); SettingsLink.Classes.Set("open", open);
-        if (!open) { LinkBox.Focus(); return; }
-        Sheet.Focus();
+        // Closed, the panel is only see-through, so it is switched off as well: Tab must not land on words nobody can
+        // see. It is switched off once it has faded, so the fade does not show it grayed. Open, Tab stays inside it.
+        if (!open)
+        {
+            LinkBox.Focus();
+            DispatcherTimer.RunOnce(() => { if (!settingsOpen) Sheet.IsEnabled = false; }, TimeSpan.FromMilliseconds(Reveal.Still ? 0 : 240));
+            return;
+        }
+        Sheet.IsEnabled = true;
+        SheetClose.Focus();
         vm.ReadApp();
         if (!Demo.On) await vm.ReadEngine();
     }
@@ -387,7 +400,7 @@ internal static class Demo
         if (Environment.GetEnvironmentVariable("GRAB_AUTO") is { Length: > 0 } link) { Check(window, vm, link); return; }
         if (State is null) return;
         var info = new VideoInfo { Url = "https://www.youtube.com/watch?v=k3Xample", Title = "Building a cabin in the woods, start to finish", By = "Northline Outdoors", Duration = 1541, Site = "Youtube", HasSubs = true, AudioBytes = 24L << 20 };
-        info.Video.AddRange([(2160, 1900L << 20, Kinds.Vp9, true, 30), (1080, 507L << 20, Kinds.Avc, true, 30), (720, 190L << 20, Kinds.Avc, true, 30), (480, 90L << 20, Kinds.Avc, true, 30)]);
+        info.Video.AddRange([(2160, 1900L << 20, Kinds.Vp9, true, 30, false), (1080, 507L << 20, Kinds.Avc, true, 30, false), (720, 190L << 20, Kinds.Avc, true, 30, false), (480, 90L << 20, Kinds.Avc, true, 30, false)]);
         if (State is "link" or "more" or "going" or "settings" or "undo") { vm.LinkText = info.Url; vm.Show(info, null); }
         if (State == "more") { vm.More = true; vm.TrimLo = 0.18; vm.TrimHi = 0.66; }
         if (State == "going") vm.DemoRows();

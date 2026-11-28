@@ -242,11 +242,11 @@
     <!-- Settings: a small window of the app's own, inside this one. The screen dims softly behind it and it eases up
          into the middle; Escape, its own cross, a click anywhere outside, or the gear again sends it back. -->
     <Border Name="Scrim" Grid.Row="1" Classes="scrim" PointerPressed="ScrimPressed" />
-    <Border Name="Sheet" Grid.Row="1" Classes="sheet" Width="540" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="0,0,0,12">
+    <Border Name="Sheet" Grid.Row="1" Classes="sheet" IsEnabled="False" KeyboardNavigation.TabNavigation="Cycle" Width="540" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="0,0,0,12">
       <StackPanel>
         <Panel Margin="0,0,0,8">
           <TextBlock Classes="h3" Text="Settings" VerticalAlignment="Center" />
-          <Button Classes="cap round" Click="SettingsClick" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,-10,0" AutomationProperties.Name="Close Settings" ToolTip.Tip="Close (Esc)">
+          <Button Name="SheetClose" Classes="cap round" Click="SettingsClick" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,-10,0" AutomationProperties.Name="Close Settings" ToolTip.Tip="Close (Esc)">
             <Path Width="9" Height="9" Stroke="{StaticResource Muted}" StrokeThickness="1.2" StrokeLineCap="Round" Data="M0,0 L9,9 M9,0 L0,9" />
           </Button>
         </Panel>

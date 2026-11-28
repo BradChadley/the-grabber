@@ -30,9 +30,14 @@ internal static class Updates
             tried = true;
             try
             {
-                // GRAB_UPDATES names a folder or address to look in instead, for trying an update before it is published.
-                var made = Environment.GetEnvironmentVariable("GRAB_UPDATES") is { Length: > 0 } other
-                    ? new UpdateManager(other) : new UpdateManager(new GithubSource(Repository, null, false));
+                // The real app reads the project's releases and nothing else. A trial package (installed under another
+                // name, for trying an update before it is published) reads only the folder GRAB_UPDATES names, never
+                // the real releases: Velopack takes the highest version in a feed whatever package it belongs to.
+                if (!VelopackLocator.IsCurrentSet) return null;
+                bool real = VelopackLocator.Current.AppId == PackId;
+                string? trial = real ? null : Environment.GetEnvironmentVariable("GRAB_UPDATES");
+                if (!real && string.IsNullOrEmpty(trial)) return null;
+                var made = real ? new UpdateManager(new GithubSource(Repository, null, false)) : new UpdateManager(trial!);
                 if (made.IsInstalled && !made.IsPortable) manager = made;
             }
             catch (Exception) { }   // not an installed copy, or its install is damaged: it runs, it just does not update itself
@@ -42,11 +47,16 @@ internal static class Updates
 
     /// <summary>First thing at start: lets the installer's own errands (install, update, uninstall) run and end.</summary>
     public static void Startup() => VelopackApp.Build()
+        // A downloaded version is never put in at start. Start is also what a second click on the app's icon does while
+        // the first copy is downloading, and putting a version in stops every copy of the app at once. It goes in when
+        // the copy that holds the downloads has closed and saved (see ApplyOnExit).
+        .SetAutoApplyOnStartup(false)
         .OnBeforeUninstallFastCallback(_ => Uninstalled())
         .Run();
 
     /// <summary>
-    /// Uninstalling takes the engine, the list and the settings along; what was downloaded stays where it was saved.
+    /// Uninstalling takes the engine, the list and the settings along; what was downloaded stays where it was saved,
+    /// even when that is inside the app's own folder.
     /// Only the real app does this. A trial package installed beside it (another name) leaves the user's folder alone,
     /// unless a check has pointed it at a stand-in folder (GRAB_HOME).
     /// </summary>
@@ -56,7 +66,12 @@ internal static class Updates
         {
             bool real = VelopackLocator.IsCurrentSet && VelopackLocator.Current.AppId == PackId;
             bool standIn = Environment.GetEnvironmentVariable("GRAB_HOME") is { Length: > 0 };
-            if ((real || standIn) && Directory.Exists(Engine.HomeDir)) Directory.Delete(Engine.HomeDir, true);
+            if (!(real || standIn) || !Directory.Exists(Engine.HomeDir)) return;
+            // By name, not the whole folder: someone may have pointed "Save to" inside it, and their videos are theirs.
+            foreach (string own in (string[])["bin", "cache", "thumbs"])
+                if (Path.Combine(Engine.HomeDir, own) is var dir && Directory.Exists(dir)) Directory.Delete(dir, true);
+            foreach (string own in (string[])["state.json", "state.json.part", "check.log"]) File.Delete(Path.Combine(Engine.HomeDir, own));
+            if (!Directory.EnumerateFileSystemEntries(Engine.HomeDir).Any()) Directory.Delete(Engine.HomeDir);
         }
         catch (Exception) { }   // an uninstall is never held up by a file that would not go
     }

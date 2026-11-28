@@ -46,8 +46,9 @@ public sealed class VideoInfo
     public string? InfoFile;
     /// <summary>More than one link pasted at once: nothing is read ahead, each is fetched when its turn comes.</summary>
     public string[]? Batch;
-    /// <summary>Kind is how the picture is packed, as one of the numbers in <see cref="Kinds"/>.</summary>
-    public readonly List<(int Height, long Bytes, int Kind, bool Exact, double Fps)> Video = [];
+    /// <summary>Kind is how the picture is packed, as one of the numbers in <see cref="Kinds"/>.
+    /// Sound is true when the format already carries its sound (one ready-made file), so none is added to it.</summary>
+    public readonly List<(int Height, long Bytes, int Kind, bool Exact, double Fps, bool Sound)> Video = [];
     /// <summary>The fullest sound there is, and the fullest of the two kinds the file types ask for by name (0 when the site has none).</summary>
     public long AudioBytes, OpusBytes, AacBytes;
 }
@@ -308,7 +309,7 @@ public static class Engine
                 if (bytes == 0) bytes = (long)Num(f, "filesize_approx");
                 if (bytes == 0) bytes = (long)(Num(f, "tbr") * 125 * info.Duration);
                 int height = (int)Num(f, "height");
-                if (v != "none" && height > 0) info.Video.Add((height, bytes, Kinds.Of(v), exact, Num(f, "fps")));
+                if (v != "none" && height > 0) info.Video.Add((height, bytes, Kinds.Of(v), exact, Num(f, "fps"), a != "none"));
                 else if (v == "none" && a != "none")
                 {
                     info.AudioBytes = Math.Max(info.AudioBytes, bytes);
@@ -383,6 +384,8 @@ public static class Engine
             else if (r.Type == "webm") a.AddRange(["-S", height + ",vcodec:av01,acodec:opus", "--merge-output-format", "webm/mp4"]);
             else a.AddRange(["-S", height]);
             if (r.Subs) a.AddRange(["--embed-subs", "--write-subs", "--write-auto-subs", "--sub-langs", "en.*,en"]);
+            // A WebM holds only one kind of subtitles (WebVTT); any other kind would be left out without a word.
+            if (r.Subs && r.Type == "webm") a.AddRange(["--sub-format", "vtt/best", "--convert-subs", "vtt"]);
         }
         if (r.Sponsors) a.AddRange(["--sponsorblock-remove", "sponsor"]);
         if (r.Start > 0 || r.End > 0)
@@ -614,7 +617,13 @@ public static class Engine
     /// <summary>Removes a download's working folder and what is in it, once it is proven to be that. True when nothing is left to remove.</summary>
     public static bool DeleteStage(Request r, string id)
     {
-        if (!Directory.Exists(StagePath(r, id))) return true;
+        if (!Directory.Exists(StagePath(r, id)))
+        {
+            // Gone, or only out of reach? With the drive unplugged or the share offline the folder is still there,
+            // waiting; the cleanup stays owed until the place can be looked at.
+            try { return Path.GetPathRoot(Path.GetFullPath(r.Dir)) is { Length: > 0 } drive && Directory.Exists(drive); }
+            catch (Exception e) when (e is IOException or ArgumentException or NotSupportedException or UnauthorizedAccessException) { return false; }
+        }
         if (!OwnsStage(r, id)) return true;   // not ours: nothing for us to do, and nothing we will touch
         for (int attempt = 0; attempt < 8; attempt++)
         {

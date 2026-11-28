@@ -297,16 +297,18 @@ public static class Store
         catch (Exception e) when (e is IOException or JsonException or UnauthorizedAccessException) { return new Saved(); }
     }
 
-    public static void Save(Saved saved)
+    /// <summary>Writes the list and settings. False when they could not be written (a full drive, a folder that refuses).</summary>
+    public static bool Save(Saved saved)
     {
-        if (Off) return;
+        if (Off) return true;
         try
         {
             Directory.CreateDirectory(Engine.DataDir);
             string part = FilePath + ".part";
             using (var s = System.IO.File.Create(part)) JsonSerializer.Serialize(s, saved, SavedJson.Default.Saved);
             System.IO.File.Move(part, FilePath, true);
+            return true;
         }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return false; }
     }
 }

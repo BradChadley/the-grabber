@@ -9,6 +9,8 @@ public sealed class MainViewModel : Observable
 {
     private const int AtOnce = 3, Keep = 200, FirstShown = 25;
     private readonly Saved saved;
+    /// <summary>The cleanups a past session left owing. Only these are paid at start; one owed since then belongs to its undo entry.</summary>
+    private readonly string[] owedAtStart;
     private readonly DispatcherTimer clock, saver, typing, forgetter;
     private CancellationTokenSource? reading;
     private VideoInfo? info;
@@ -30,6 +32,7 @@ public sealed class MainViewModel : Observable
     public MainViewModel()
     {
         saved = Store.Load();
+        owedAtStart = [.. saved.Cleanup];
         saveDir = saved.SaveDir is { Length: > 0 } dir && Directory.Exists(dir) ? dir : Environment.GetFolderPath(Environment.SpecialFolder.MyVideos);
         subs = saved.Subs; sponsors = saved.Sponsors;
         Engine.SignIn = saved.SignIn;
@@ -265,7 +268,9 @@ public sealed class MainViewModel : Observable
             if (!Engine.HasDeno)
             {
                 Error = "Getting deno, which YouTube links need";
-                await Engine.InstallDenoAsync(new Progress<double>(part => Error = $"Getting deno, which YouTube links need, {part * 100:0}%"));
+                try { await Engine.InstallDenoAsync(new Progress<double>(part => Error = $"Getting deno, which YouTube links need, {part * 100:0}%")); }
+                // Only YouTube needs it: a link from anywhere else goes ahead, and deno is asked for again when it matters.
+                catch (Exception e) when ((e is HttpRequestException or IOException or OperationCanceledException or UnauthorizedAccessException or InvalidDataException) && !Links(linkText).Any(Engine.NeedsDeno)) { }
             }
             HasError = false; IsReading = Links(linkText).Length == 1; ReadLink();
         }
@@ -374,9 +379,11 @@ public sealed class MainViewModel : Observable
                 var stated = fits.Where(v => v.Exact).ToList();
                 if (stated.Count > 0) fits = stated;
                 // Among those, the engine takes the smoothest (most frames a second), then the fullest.
-                bytes = fits.Count > 0 ? fits.OrderByDescending(v => v.Fps).ThenByDescending(v => v.Bytes).First().Bytes : 0;
+                var taken = fits.OrderByDescending(v => v.Fps).ThenByDescending(v => v.Bytes).FirstOrDefault();
+                bytes = taken.Bytes;
                 // The sound that goes with it: the kind the file type asks for when the site has it, else the fullest.
-                long voice = saved.VideoType switch { "webm" when info.OpusBytes > 0 => info.OpusBytes, "mp4" when info.AacBytes > 0 => info.AacBytes, _ => info.AudioBytes };
+                // (One ready-made file already has its sound in it.)
+                long voice = taken.Sound ? 0 : saved.VideoType switch { "webm" when info.OpusBytes > 0 => info.OpusBytes, "mp4" when info.AacBytes > 0 => info.AacBytes, _ => info.AudioBytes };
                 if (bytes > 0) bytes += voice;
             }
             c.Bytes = (long)(bytes * part);
@@ -597,11 +604,14 @@ public sealed class MainViewModel : Observable
         if (item.Proc is { } p) Engine.Kill(p);
         // The cleanup is written down now and paid later: if the app is closed or lost before then, the next start pays it.
         if (item.State != ItemState.Done) Owe(item.Id, item.Req.Dir);
-        int at = Items.IndexOf(item), leaving = ++item.Leaving;
+        // Its place among the rows that are staying (rows still folding away do not count).
+        int at = Items.TakeWhile(i => i != item).Count(i => !i.Gone), leaving = ++item.Leaving;
         item.Shown = false;
         DispatcherTimer.RunOnce(() => { if (item.Gone && item.Leaving == leaving && Items.Remove(item)) ListChanged(); }, TimeSpan.FromMilliseconds(320));
         Push(new Undone { Item = item, At = at, Note = (unfinished ? "Canceled " : "Removed ") + Quoted(item.Title) });
-        Pump(); SaveSoon();
+        // Written at once, not a moment later: the list without the row and the cleanup it is owed go to disk together,
+        // so a start after a crash never finds the one without the other.
+        Pump(); SaveNow();
     }
 
     // ---- undo ---------------------------------------------------------------------------------------------------
@@ -610,6 +620,8 @@ public sealed class MainViewModel : Observable
     private sealed class Undone { public string? Text; public DownloadItem? Item; public int At; public string Note = ""; public long Born = Environment.TickCount64; }
     private readonly List<Undone> undo = [];
     private bool undoing;
+    /// <summary>The entry the line under the link box is about.</summary>
+    private Undone? noted;
     private long noteUntil;
     /// <summary>How long a removal can be taken back, how long the line that says so stays up, and how many are kept.</summary>
     internal static double UndoSeconds = 60, NoteSeconds = 7;
@@ -627,7 +639,7 @@ public sealed class MainViewModel : Observable
         if (entry.Text is not null) foreach (var old in undo.Where(u => u.Text is not null).ToArray()) Forget(old);
         undo.Add(entry);
         while (undo.Count > UndoKept) Forget(undo[0]);
-        UndoNote = entry.Note; HasUndoNote = true;
+        UndoNote = entry.Note; HasUndoNote = true; noted = entry;
         noteUntil = Environment.TickCount64 + (long)(NoteSeconds * 1000);
         forgetter.Start();
     }
@@ -637,7 +649,7 @@ public sealed class MainViewModel : Observable
     {
         if (undo.Count == 0 || closing) return false;
         var last = undo[^1]; undo.RemoveAt(undo.Count - 1);
-        HasUndoNote = false;
+        HasUndoNote = false; noted = null;
         if (undo.Count == 0) forgetter.Stop();
         if (last.Text is { } text)
         {
@@ -654,11 +666,14 @@ public sealed class MainViewModel : Observable
         if (Items.Contains(item)) item.Shown = true;   // still folding away: it opens again from where it is
         else
         {
-            Items.Insert(Math.Clamp(last.At, 0, Items.Count), item);
+            // Back to its place among the rows that are staying.
+            int index = 0, live = 0;
+            while (index < Items.Count && live < last.At) { if (!Items[index].Gone) live++; index++; }
+            Items.Insert(index, item);
             ListChanged();
             Dispatcher.UIThread.Post(() => { if (!item.Gone) item.Shown = true; }, DispatcherPriority.Background);
         }
-        SaveSoon();
+        SaveNow();   // at once, for the same reason as in Remove: the row is back and its cleanup is no longer owed
         return false;
     }
 
@@ -675,6 +690,8 @@ public sealed class MainViewModel : Observable
     private void Forget(Undone entry)
     {
         undo.Remove(entry);
+        // The line must never offer to undo one thing and take back another.
+        if (noted == entry) { noted = null; HasUndoNote = false; }
         if (entry.Item is not { } item || !item.Gone || item.Forgotten) return;
         item.Forgotten = true;
         // An engine that is still stopping holds its files; its run cleans up as it ends (see Run).
@@ -703,7 +720,7 @@ public sealed class MainViewModel : Observable
     /// <summary>At start: cleanups a past session did not get to.</summary>
     private void PayDebts()
     {
-        foreach (string debt in saved.Cleanup.ToArray())
+        foreach (string debt in owedAtStart)
         {
             int bar = debt.IndexOf('|');
             if (bar <= 0 || bar == debt.Length - 1) { saved.Cleanup.Remove(debt); continue; }
@@ -837,7 +854,12 @@ public sealed class MainViewModel : Observable
     public async Task AppAction()
     {
         if (appBusy) return;
-        if (Updates.Ready is not null) { RestartWanted?.Invoke(); return; }
+        if (Updates.Ready is not null)
+        {
+            // The new version opens with whatever list is on disk, so the list is written first, and has to have worked.
+            if (!SaveNow()) { AppText = "Could not save the list, so the restart is put off"; return; }
+            RestartWanted?.Invoke(); return;
+        }
         AppText = "Looking for a newer version"; AppWord = "";
         await UpdateApp(quiet: false);
     }
@@ -845,7 +867,7 @@ public sealed class MainViewModel : Observable
     private async Task UpdateApp(bool quiet)
     {
         if (appBusy || !Updates.Installed) return;
-        appBusy = true;
+        appBusy = true; AppWord = "";   // no word to click while it is looking
         try
         {
             string? ready = await Updates.GetAsync((version, percent) => Dispatcher.UIThread.Post(() => { if (appBusy) AppText = $"Getting version {version}, {percent}%"; }));
@@ -855,7 +877,12 @@ public sealed class MainViewModel : Observable
             ReadApp();
         }
         // Whatever stopped it (no connection, GitHub turning requests away, a full drive), the app carries on as it is.
-        catch (Exception) { appBusy = false; ReadApp(); if (!quiet) AppText = "Could not look for a newer version"; }
+        catch (Exception)
+        {
+            appBusy = false; ReadApp(); if (!quiet) AppText = "Could not look for a newer version";
+            // A look that failed is tried again in an hour, not at every start.
+            saved.AppChecked = DateTimeOffset.UtcNow.ToUnixTimeSeconds() - 23 * 3600; SaveSoon();
+        }
     }
 
     /// <summary>Once a day, after the window is up, the app looks for a newer version of itself and downloads it quietly.</summary>
@@ -885,7 +912,10 @@ public sealed class MainViewModel : Observable
         When = new DateTimeOffset(i.When).ToUnixTimeSeconds(), Req = i.Req,
     };
 
-    public void SaveNow()
+    /// <summary>Whether the last write of the list and settings worked.</summary>
+    public bool SavedOk { get; private set; } = true;
+
+    public bool SaveNow()
     {
         // History has a limit; work in hand does not. Finished and failed rows past the limit leave the list, the
         // screen and the disk (their small pictures) together. Anything unfinished is always kept.
@@ -920,7 +950,7 @@ public sealed class MainViewModel : Observable
         }
         if (stay.Count != older.Count) { older.Clear(); older.AddRange(stay); Raise(nameof(HasOlder)); Raise(nameof(OlderText)); }
         saved.Items = keep;
-        Store.Save(saved);
+        return SavedOk = Store.Save(saved);
     }
 
     public void RememberSize(double width, double height) { saved.Width = width; saved.Height = height; }
