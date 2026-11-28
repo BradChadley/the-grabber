@@ -108,7 +108,9 @@ public sealed class MainViewModel : Observable
 
     private bool hasLink, isReading, hasInfo, hasError, more, canGet;
     /// <summary>A link is being read or is ready: the heading steps back to make room.</summary>
-    public bool HasLink { get => hasLink; private set { if (Set(ref hasLink, value)) { Raise(nameof(NoLink)); HasClip = clipLink is not null && !value; } } }
+    public bool HasLink { get => hasLink; private set { if (Set(ref hasLink, value)) { Raise(nameof(NoLink)); Raise(nameof(IsBare)); HasClip = clipLink is not null && !value; } } }
+    /// <summary>No link and no downloads: only the name and the box are on screen.</summary>
+    public bool IsBare => !hasLink && Items.Count == 0;
     public bool NoLink => !hasLink;
     public bool IsReading { get => isReading; private set { if (Set(ref isReading, value)) Raise(nameof(Pulse)); } }
     /// <summary>The stand-in card breathes while a link is read, unless Windows has animations turned off.</summary>
@@ -369,10 +371,10 @@ public sealed class MainViewModel : Observable
 
     // ---- downloads ----------------------------------------------------------------------------------------------
 
-    public bool NoItems => Items.Count == 0;
+    public bool HasItems => Items.Count > 0;
     public bool HasOlder => older.Count > 0;
     public string OlderText => older.Count > 0 ? $"Show {older.Count} older" : "";
-    private void ListChanged() => Raise(nameof(NoItems));
+    private void ListChanged() { Raise(nameof(HasItems)); Raise(nameof(IsBare)); }
 
     public void ShowOlder()
     {
@@ -503,13 +505,16 @@ public sealed class MainViewModel : Observable
             Ended?.Invoke(item.State == ItemState.Done ? "Download finished" : "A download did not work", item.Title);
     }
 
+    private double share = -1;
+    /// <summary>How far along everything in hand is, 0 to 1, or below 0 when nothing is downloading. The bar under the name shows it.</summary>
+    public double Share { get => share; private set => Set(ref share, value); }
     private double? reported = -1;
     /// <summary>Tells the taskbar how far along the work in hand is, when that has moved by a whole percent.</summary>
     private void Report()
     {
         double? share = working.Count == 0 ? null : Math.Round(working.Average(i => i.State == ItemState.Finishing ? 1 : i.Fraction), 2);
         if (share == reported) return;
-        reported = share; Progress?.Invoke(share);
+        reported = share; Share = share ?? -1; Progress?.Invoke(share);
     }
 
     private void Tick()
@@ -633,6 +638,8 @@ public sealed class MainViewModel : Observable
         });
     }
 
+    internal void DemoEngine() => EngineText = "yt-dlp 2026.11.23, the newest";
+
     /// <summary>Made-up rows for pictures of the app.</summary>
     internal void DemoRows()
     {
@@ -640,6 +647,7 @@ public sealed class MainViewModel : Observable
         var going = Items[0]; going.State = ItemState.Running;
         going.Feed(Engine.ProgressMark + "downloading|139460608|531628032|NA|7130316");
         going.Tick();
+        Share = going.Fraction;
         foreach (var (name, label, bytes, days, state) in new[] { ("Lo-fi mix for late work", "Audio only", 61L << 20, 1, ItemState.Done), ("Clip from a post on X", "720p", 9L << 20, 9, ItemState.Done), ("A talk that was taken down", "1080p", 0L, 10, ItemState.Failed) })
         {
             var row = new DownloadItem { Title = name, Label = label, Bytes = bytes, When = DateTime.Now.AddDays(-days), Shown = true, Error = "This video is not available." };

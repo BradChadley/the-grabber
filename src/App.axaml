@@ -80,13 +80,12 @@
     <!-- One video of a playlist: the whole line is the control; a tick and full strength mean it is taken. -->
     <Style Selector="Button.entry">
       <Setter Property="Background" Value="Transparent" />
-      <Setter Property="Foreground" Value="{StaticResource Text}" />
+      <Setter Property="Foreground" Value="{StaticResource Dim}" />
       <Setter Property="HorizontalAlignment" Value="Stretch" />
       <Setter Property="Cursor" Value="Hand" />
-      <Setter Property="Opacity" Value="0.42" />
       <Setter Property="Transitions">
         <Transitions>
-          <DoubleTransition Property="Opacity" Duration="0:0:0.15" />
+          <BrushTransition Property="Foreground" Duration="0:0:0.15" />
           <BrushTransition Property="Background" Duration="0:0:0.12" />
         </Transitions>
       </Setter>
@@ -100,7 +99,7 @@
     </Style>
     <Style Selector="Button.entry:pointerover"><Setter Property="Background" Value="{StaticResource Card2}" /></Style>
     <Style Selector="Button.entry:focus-visible"><Setter Property="Background" Value="{StaticResource Card2}" /></Style>
-    <Style Selector="Button.entry.on"><Setter Property="Opacity" Value="1" /></Style>
+    <Style Selector="Button.entry.on"><Setter Property="Foreground" Value="{StaticResource Text}" /></Style>
     <Style Selector="Button.entry Path.tick"><Setter Property="Opacity" Value="0" /></Style>
     <Style Selector="Button.entry.on Path.tick"><Setter Property="Opacity" Value="1" /></Style>
     <Style Selector="Border.row">
@@ -117,6 +116,38 @@
           <KeyFrame Cue="100%"><Setter Property="Opacity" Value="1" /></KeyFrame>
         </Animation>
       </Style.Animations>
+    </Style>
+
+    <!-- The Settings panel and the dimming behind it. Both are always there and simply come into view. -->
+    <Style Selector="Border.scrim">
+      <!-- Dimmed by the color itself, not by making a black sheet see-through: the second way costs a copy of the whole window. -->
+      <Setter Property="Background" Value="#00000000" />
+      <Setter Property="IsHitTestVisible" Value="False" />
+      <Setter Property="Transitions"><Transitions><BrushTransition Property="Background" Duration="0:0:0.24" Easing="CubicEaseOut" /></Transitions></Setter>
+    </Style>
+    <Style Selector="Border.scrim.open"><Setter Property="Background" Value="#80000000" /><Setter Property="IsHitTestVisible" Value="True" /></Style>
+    <Style Selector="Border.sheet">
+      <Setter Property="Background" Value="{StaticResource Card}" />
+      <Setter Property="BorderBrush" Value="{StaticResource LineHot}" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="CornerRadius" Value="16" />
+      <Setter Property="Padding" Value="22,18,22,10" />
+      <Setter Property="BoxShadow" Value="0 10 26 0 #A0000000" />
+      <Setter Property="Opacity" Value="0" />
+      <Setter Property="IsHitTestVisible" Value="False" />
+      <Setter Property="RenderTransformOrigin" Value="100%,0%" />
+      <Setter Property="RenderTransform" Value="translateY(-12px)" />
+      <Setter Property="Transitions">
+        <Transitions>
+          <DoubleTransition Property="Opacity" Duration="0:0:0.2" Easing="CubicEaseOut" />
+          <TransformOperationsTransition Property="RenderTransform" Duration="0:0:0.28" Easing="CubicEaseOut" />
+        </Transitions>
+      </Setter>
+    </Style>
+    <Style Selector="Border.sheet.open">
+      <Setter Property="Opacity" Value="1" />
+      <Setter Property="IsHitTestVisible" Value="True" />
+      <Setter Property="RenderTransform" Value="translateY(0px)" />
     </Style>
 
     <!-- Plain words that act: the app's everyday control. -->
@@ -256,6 +287,8 @@
     <Style Selector="Window.still Button"><Setter Property="Transitions"><Transitions /></Setter></Style>
     <Style Selector="Window.still TextBlock.h1"><Setter Property="Transitions"><Transitions /></Setter></Style>
     <Style Selector="Window.still Border.linkbox"><Setter Property="Transitions"><Transitions /></Setter></Style>
+    <Style Selector="Window.still Border.scrim"><Setter Property="Transitions"><Transitions /></Setter></Style>
+    <Style Selector="Window.still Border.sheet"><Setter Property="Transitions"><Transitions /></Setter></Style>
     <Style Selector="Window.still ToggleButton.sw /template/ Border"><Setter Property="Transitions"><Transitions /></Setter></Style>
   </Application.Styles>
 </Application>

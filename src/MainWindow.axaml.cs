@@ -17,8 +17,19 @@ public partial class MainWindow : Window
     {
         InitializeComponent();
         DataContext = vm;
-        var (w, h) = vm.SavedSize;
-        if (w >= MinWidth && h >= MinHeight) { Width = w; Height = h; }
+        // The window is as tall as what is in it: short with only the name and the box, growing as a link's card or
+        // the list of downloads eases in (it follows them frame by frame), up to nearly the height of the screen, past
+        // which the page scrolls. Only the width is the user's to set, and only that is remembered.
+        var (w, _) = vm.SavedSize;
+        if (w >= MinWidth) Width = w;
+        Place();
+        vm.PropertyChanged += (_, e) =>
+        {
+            // A drag of the window's edge switches the fitting off; the next change on screen switches it back on.
+            if (e.PropertyName is nameof(MainViewModel.HasLink) or nameof(MainViewModel.HasInfo) or nameof(MainViewModel.HasItems) or nameof(MainViewModel.More) or nameof(MainViewModel.Picking) or nameof(MainViewModel.HasError))
+                if (WindowState == WindowState.Normal && SizeToContent != SizeToContent.Height) SizeToContent = SizeToContent.Height;
+        };
+        SizeChanged += (_, _) => KeepOnScreen();
         if (Reveal.Still) Classes.Add("still");
         Activated += async (_, _) => { Notice.Hide(Handle); await LookAtClipboard(); };
         // A link dragged from a browser can be dropped anywhere on the window.
@@ -53,6 +64,30 @@ public partial class MainWindow : Window
         AddHandler(KeyDownEvent, KeysDown, RoutingStrategies.Tunnel);
     }
 
+    /// <summary>
+    /// Where the window opens: centered left to right, and at the height where the window would sit centered once it has
+    /// grown. So the short window appears a little above the middle and grows down into it, instead of toward the edge.
+    /// </summary>
+    private void Place()
+    {
+        if (Screens.Primary is not { } screen) { WindowStartupLocation = WindowStartupLocation.CenterScreen; return; }
+        var area = screen.WorkingArea; double scale = screen.Scaling;
+        MaxHeight = Math.Max(MinHeight, area.Height / scale - 48);
+        int x = area.X + (int)((area.Width - Width * scale) / 2);
+        int y = area.Y + (int)Math.Max(24 * scale, (area.Height - 760 * scale) / 2);
+        Position = new PixelPoint(x, y);
+    }
+
+    /// <summary>If growing would push the bottom off the screen, the window moves up just enough.</summary>
+    private void KeepOnScreen()
+    {
+        if (WindowState != WindowState.Normal || Screens.ScreenFromWindow(this) is not { } screen) return;
+        var area = screen.WorkingArea;
+        MaxHeight = Math.Max(MinHeight, area.Height / screen.Scaling - 48);
+        int bottom = Position.Y + (int)(Bounds.Height * screen.Scaling), over = bottom - (area.Y + area.Height - (int)(12 * screen.Scaling));
+        if (over > 0) Position = new PixelPoint(Position.X, Math.Max(area.Y, Position.Y - over));
+    }
+
     private bool hooked;
     private double? lastShare;
     private void Hook() { if (!hooked && Handle != 0) { hooked = true; Win32Properties.AddWndProcHookCallback(this, NoticeHook); } }
@@ -79,7 +114,8 @@ public partial class MainWindow : Window
 
     private async void KeysDown(object? sender, KeyEventArgs e)
     {
-        if (e.Key == Key.Escape && vm.HasText) { vm.Clear(); LinkBox.Focus(); e.Handled = true; }
+        if (e.Key == Key.Escape && settingsOpen) { ShowSettings(false); e.Handled = true; }
+        else if (e.Key == Key.Escape && vm.HasText) { vm.Clear(); LinkBox.Focus(); e.Handled = true; }
         else if (e.Key == Key.Enter && vm.HasInfo && LinkBox.IsFocused) { vm.Download(); e.Handled = true; }
         else if (e.Key == Key.V && e.KeyModifiers == KeyModifiers.Control)
         {
@@ -135,7 +171,20 @@ public partial class MainWindow : Window
     private void RemoveClick(object? sender, RoutedEventArgs e) { if ((sender as Control)?.DataContext is DownloadItem item) vm.Remove(item); }
     private void CopyLinkClick(object? sender, RoutedEventArgs e) { if ((sender as Control)?.DataContext is DownloadItem item && Clipboard is { } clipboard) _ = clipboard.SetTextAsync(item.Req.Url); }
     private void OpenSaveDirClick(object? sender, RoutedEventArgs e) => vm.OpenSaveDir();
-    private async void SettingsOpened(object? sender, EventArgs e) => await vm.ReadEngine();
+    private bool settingsOpen;
+    private void SettingsClick(object? sender, RoutedEventArgs e) => ShowSettings(!settingsOpen);
+    private void ScrimPressed(object? sender, PointerPressedEventArgs e) { ShowSettings(false); e.Handled = true; }
+
+    /// <summary>Eases the Settings panel in or out. It is always part of the window; only its look changes, so both ways are a glide.</summary>
+    internal async void ShowSettings(bool open)
+    {
+        if (settingsOpen == open) return;
+        settingsOpen = open;
+        Scrim.Classes.Set("open", open); Sheet.Classes.Set("open", open);
+        if (!open) { LinkBox.Focus(); return; }
+        Sheet.Focus();
+        if (!Demo.On) await vm.ReadEngine();
+    }
     private async void UpdateEngineClick(object? sender, RoutedEventArgs e) => await vm.UpdateEngine();
 
     private async void ChangeDirClick(object? sender, RoutedEventArgs e)
@@ -273,9 +322,10 @@ internal static class Demo
         if (State is null) return;
         var info = new VideoInfo { Url = "https://www.youtube.com/watch?v=k3Xample", Title = "Building a cabin in the woods, start to finish", By = "Northline Outdoors", Duration = 1541, Site = "Youtube", HasSubs = true, AudioBytes = 24L << 20 };
         info.Video.AddRange([(2160, 1900L << 20, false, true, 30), (1080, 507L << 20, true, true, 30), (720, 190L << 20, true, true, 30), (480, 90L << 20, true, true, 30)]);
-        if (State is "link" or "more" or "going") { vm.LinkText = info.Url; vm.Show(info, null); }
+        if (State is "link" or "more" or "going" or "settings") { vm.LinkText = info.Url; vm.Show(info, null); }
         if (State == "more") { vm.More = true; vm.TrimLo = 0.18; vm.TrimHi = 0.66; }
         if (State == "going") vm.DemoRows();
+        if (State == "settings") { vm.DemoRows(); vm.DemoEngine(); window.ShowSettings(true); }
         if (State == "list")
         {
             var list = new VideoInfo { Url = "https://www.youtube.com/playlist?list=k3Xample", Title = "Cabin build, the whole series", By = "Northline Outdoors", Site = "Youtube", IsPlaylist = true, Count = 9 };
@@ -293,6 +343,6 @@ internal static class Demo
             picture.Render(window);
             picture.Save(Shot, PngBitmapEncoderOptions.Default);
             window.Close();
-        }, TimeSpan.FromMilliseconds(900));
+        }, TimeSpan.FromMilliseconds(1400));
     }
 }
