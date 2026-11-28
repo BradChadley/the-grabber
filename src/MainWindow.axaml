@@ -173,18 +173,18 @@
                 </Grid>
               </Border>
 
-              <Border Classes="row" IsVisible="{Binding CanPick}">
-                <Grid ColumnDefinitions="130,*,Auto">
-                  <TextBlock Classes="muted" Text="Videos" VerticalAlignment="Center" />
-                  <TextBlock Grid.Column="1" Text="{Binding PickText}" VerticalAlignment="Center" />
-                  <Button Grid.Column="2" Classes="link" Content="{Binding PickLink}" Click="PickClick" Margin="0,0,-8,0" />
-                </Grid>
-              </Border>
               <Border Classes="row" IsVisible="{Binding CanNewOnly}">
                 <Grid ColumnDefinitions="130,*,Auto">
                   <TextBlock Classes="muted" Text="Only new ones" VerticalAlignment="Center" />
                   <TextBlock Grid.Column="1" Text="{Binding NewText}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
                   <ToggleButton Grid.Column="2" Classes="sw" IsChecked="{Binding NewOnly}" ToolTip.Tip="Leaves out the videos of this list you have downloaded before. Remembered for this list." />
+                </Grid>
+              </Border>
+              <Border Classes="row" IsVisible="{Binding CanPick}">
+                <Grid ColumnDefinitions="130,*,Auto">
+                  <TextBlock Classes="muted" Text="Videos" VerticalAlignment="Center" />
+                  <TextBlock Grid.Column="1" Text="{Binding PickText}" VerticalAlignment="Center" />
+                  <Button Grid.Column="2" Classes="link" Content="{Binding PickLink}" Click="PickClick" Margin="0,0,-8,0" />
                 </Grid>
               </Border>
               <l:Reveal IsOpen="{Binding Picking}" Veil="{StaticResource Card}">
@@ -231,7 +231,7 @@
                       <ToggleButton Grid.Column="2" Classes="sw" IsChecked="{Binding Subs}" />
                     </Grid>
                   </Border>
-                  <Border Classes="row" IsVisible="{Binding CanSponsors}">
+                  <Border Classes="row" IsVisible="{Binding ShowSponsors}">
                     <Grid ColumnDefinitions="130,*,Auto">
                       <TextBlock Classes="muted" Text="Skip sponsors" VerticalAlignment="Center" />
                       <TextBlock Grid.Column="1" Text="Cuts sponsor reads out of the file" VerticalAlignment="Center" />

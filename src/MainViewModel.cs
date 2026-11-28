@@ -149,7 +149,9 @@ public sealed class MainViewModel : Observable
     public bool Subs { get => subs; set { if (Set(ref subs, value)) { saved.Subs = value; SaveSoon(); } } }
     public bool Sponsors { get => sponsors; set { if (Set(ref sponsors, value)) { saved.Sponsors = value; SaveSoon(); } } }
     public bool CanTrim { get => canTrim; private set => Set(ref canTrim, value); }
-    public bool CanSponsors { get => canSponsors; private set => Set(ref canSponsors, value); }
+    public bool CanSponsors { get => canSponsors; private set { if (Set(ref canSponsors, value)) Raise(nameof(ShowSponsors)); } }
+    /// <summary>Sponsors are cut from whole videos only (their times belong to the whole video, not a part of it).</summary>
+    public bool ShowSponsors => canSponsors && !Trimmed;
     /// <summary>Subtitles go into a video file, whole: not into sound-only files, and not into a cut-out part (their times would be off).</summary>
     public bool ShowSubs => canSubs && !AudioOnly && !Trimmed;
 
@@ -242,6 +244,14 @@ public sealed class MainViewModel : Observable
                     if (info == mine && Thumb is null) { Thumb = late; thumbGiven = false; } else late.Dispose();
                 }), TaskScheduler.Default);
             }
+            // A YouTube channel's own link lists its tabs (Videos, Live, Shorts), not videos: it is read as its Videos tab,
+            // so its videos can be chosen, and the ones not taken before found.
+            if (read.Nested && reading == cts && ChannelVideos(links[0]) is { } videos)
+            {
+                Engine.TryDelete(read.InfoFile);
+                try { read = await Engine.ProbeAsync(videos, cts.Token); read.Url = videos; }
+                catch (EngineException) { }   // the tabs then stay as they were read
+            }
             if (read.IsPlaylist && read.ListId is { } list) { var r = read; r.Taken = await Task.Run(() => Lists.Taken(list)); }
             if (reading != cts) throw new OperationCanceledException();
             Show(read, picture);
@@ -257,6 +267,15 @@ public sealed class MainViewModel : Observable
             if (reading == cts) Fail(e is System.ComponentModel.Win32Exception ? "The download engine would not start." : "The Grabber could not write to its own folder: " + Engine.CacheDir);
         }
         finally { if (reading == cts) reading = null; }   // a read that has ended is not "a read in flight"
+    }
+
+    /// <summary>A YouTube channel's link without a tab ("youtube.com/@name"), as the link to its Videos tab; otherwise null.</summary>
+    private static string? ChannelVideos(string link)
+    {
+        if (!Engine.NeedsDeno(link) || !Uri.TryCreate(link, UriKind.Absolute, out var uri)) return null;
+        var parts = uri.AbsolutePath.Trim('/').Split('/');
+        bool channel = parts.Length == 1 && parts[0].StartsWith('@') || parts.Length == 2 && parts[0] is "channel" or "c" or "user";
+        return channel ? $"{uri.Scheme}://{uri.Host}/{string.Join('/', parts)}/videos" : null;
     }
 
     private string readingText = "Reading the link";
@@ -430,7 +449,7 @@ public sealed class MainViewModel : Observable
     /// <summary>Works out each tile's size and the line beside the Download word.</summary>
     private void Sizes()
     {
-        Raise(nameof(TrimText)); Raise(nameof(ShowSubs));
+        Raise(nameof(TrimText)); Raise(nameof(ShowSubs)); Raise(nameof(ShowSponsors));
         if (info is null) return;
         double part = Trimmed ? Math.Max(0.001, trimHi - trimLo) : 1;
         foreach (var c in Choices)
@@ -494,11 +513,11 @@ public sealed class MainViewModel : Observable
             {
                 Url = url, InfoFile = read.InfoFile, Height = choice.Height, Dir = saveDir,
                 Type = choice.Height == 0 ? saved.AudioType : saved.VideoType,
-                Subs = subs && ShowSubs, Sponsors = sponsors && canSponsors, Playlist = read.IsPlaylist,
+                Subs = subs && ShowSubs, Sponsors = sponsors && canSponsors && !Trimmed, Playlist = read.IsPlaylist,
                 Start = Trimmed ? trimLo * read.Duration : 0, End = Trimmed && trimHi < 0.9995 ? trimHi * read.Duration : 0,
                 ExpectBytes = choice.Bytes, Items = PickedItems(), Ids = PickedItems() is null ? null : Entries.Where(e => e.IsOn).Select(e => e.Id).ToArray(), SignIn = read.SignIn,
                 Length = read.Duration, Tall = TallFor(choice.Height), ListId = read.ListId, Adding = newOnly && read.IsPlaylist,
-                AddTo = newOnly && read.IsPlaylist ? Lists.Folder(read.ListId) : null,
+                AddTo = newOnly && read.IsPlaylist ? Lists.Folder(read.ListId, saveDir) : null,
             };
             if (req.IsPart) (req.Whole, req.CutShare) = PartPlan(req, choice.Bytes, read);
             var item = new DownloadItem { Req = req, Label = choice.Label.StartsWith("Best", StringComparison.Ordinal) ? "Best" : choice.Label, Title = read.Batch is null ? read.Title : Short(url), NeedsTitle = read.Batch is not null, Thumb = read.Batch is null ? Thumb : null };
@@ -576,6 +595,7 @@ public sealed class MainViewModel : Observable
         {
             string stage = await Task.Run(() => Engine.MakeStage(item.Req, item.Id));
             bool useInfo = item.Req.InfoFile is { } f && File.Exists(f);
+            item.IdsPath = Path.Combine(stage, Engine.IdsFile);
             while (item.StopFor is null && !item.Gone)
             {
                 string? said = null, cookies = null;
@@ -606,8 +626,6 @@ public sealed class MainViewModel : Observable
                 finally { Engine.TryDelete(cookies); }
                 // What this try finished, by id, goes into the working folder: a later try (after a pause) starts its
                 // own count, and these files are still there to be delivered.
-                var got = item.Taken;
-                await Task.Run(() => Engine.NoteIds(stage, got));
                 error ??= said;   // the first reason is the useful one
                 if (code == 0 || item.StopFor is not null || item.Gone) break;
                 // A link queued unread can turn out to want a sign-in; with one chosen in Settings, it gets one more try with it.
@@ -648,8 +666,12 @@ public sealed class MainViewModel : Observable
                     if (item.Req.ListId is { } listId)
                     {
                         // Remembered only for what reached the folder, and the folder itself, so the next new ones can join it.
-                        string[] ids = pairs.Where(p => file is not null && File.Exists(Path.Combine(file, p.Name))).Select(p => p.Id).ToArray();
-                        await Task.Run(() => { Lists.Add(listId, ids); if (file is not null && Directory.Exists(file)) Lists.SetFolder(listId, file); });
+                        string dir = item.Req.Dir;
+                        await Task.Run(() =>
+                        {
+                            Lists.Add(listId, pairs.Where(p => file is not null && File.Exists(Path.Combine(file, p.Name))).Select(p => p.Id));
+                            if (file is not null && Directory.Exists(file)) Lists.SetFolder(listId, dir, file);
+                        });
                     }
                     Learn(item);
                 }
@@ -663,7 +685,7 @@ public sealed class MainViewModel : Observable
         {
             error = e is System.ComponentModel.Win32Exception ? (cutting ? "ffmpeg would not start." : "The download engine would not start.") : "Could not write to " + item.Req.Dir;
         }
-        finally { working.Remove(item); }
+        finally { working.Remove(item); item.IdsPath = null; }
 
         // Canceled: it rests, paused, with its working folder as it is, so Undo can bring it back and Resume can carry
         // on. The folder goes only when the cancel can no longer be undone.
@@ -1046,7 +1068,8 @@ public sealed class MainViewModel : Observable
         _ = ReadHelpers();
         if (Engine.YtDlp is null) { EngineText = "yt-dlp is not on this PC"; return; }
         try { EngineText = await Engine.VersionAsync() is { } version ? "yt-dlp " + version : "yt-dlp would not answer"; }
-        catch (Exception e) when (e is EngineException or IOException or System.ComponentModel.Win32Exception) { EngineText = "yt-dlp would not start"; }
+        catch (OperationCanceledException) { EngineText = "yt-dlp would not answer"; }
+        catch (Exception e) when (e is EngineException or IOException or System.ComponentModel.Win32Exception or InvalidOperationException) { EngineText = "yt-dlp would not start"; }
     }
     private async Task ReadHelpers()
     {
@@ -1066,7 +1089,7 @@ public sealed class MainViewModel : Observable
             bool quiet = working.Count == 0 && reading is null && !updating;
             // The helpers too, when they are the app's own and nothing is running (a running engine holds them open).
             // Counted as looked at only when they were; a busy day leaves them for the next quiet moment.
-            if (quiet) { await FreshenHelpers(); saved.HelpersChecked = DateTimeOffset.UtcNow.ToUnixTimeSeconds(); SaveSoon(); }
+            if (quiet && await FreshenHelpers()) { saved.HelpersChecked = DateTimeOffset.UtcNow.ToUnixTimeSeconds(); SaveSoon(); }
             quiet = working.Count == 0 && reading is null && !updating;   // the helpers took a while: look again
             if (have == newest && Engine.OwnsYtDlp) { Checked(); return "the newest"; }
             // The engine cannot be replaced while it runs. Today's look is not counted as done, so it comes round
@@ -1083,17 +1106,28 @@ public sealed class MainViewModel : Observable
     /// the app's copy is a month old. A deno or ffmpeg the user put on the PC is theirs and is left as it is. A failure
     /// here leaves the old one working and is tried again at the next look.
     /// </summary>
-    private async Task FreshenHelpers()
+    /// <returns>True when both were looked at to the end; false leaves them due at the next quiet moment.</returns>
+    private async Task<bool> FreshenHelpers()
     {
+        bool Quiet() => working.Count == 0 && reading is null && !updating;
+        bool whole = true;
         try
         {
-            if (Engine.OwnsDeno && await Engine.LatestDenoAsync() is { } newest && await Engine.DenoVersionAsync() is { } have && have != newest
-                && working.Count == 0 && reading is null && !updating)
-                await Engine.InstallDenoAsync(null);
+            if (Engine.OwnsDeno && await Engine.LatestDenoAsync() is { } newest && await Engine.DenoVersionAsync() is { } have && have != newest)
+            {
+                if (Quiet()) await Engine.InstallDenoAsync(null); else whole = false;
+            }
         }
-        catch (Exception e) when (e is HttpRequestException or IOException or OperationCanceledException or UnauthorizedAccessException or InvalidDataException) { }
-        try { if (Engine.FfmpegOld && working.Count == 0 && reading is null && !updating) await Engine.InstallFfmpegAsync(null); }
-        catch (Exception e) when (e is HttpRequestException or IOException or OperationCanceledException or UnauthorizedAccessException or InvalidDataException) { }
+        catch (Exception e) when (e is HttpRequestException or IOException or OperationCanceledException or UnauthorizedAccessException or InvalidDataException) { whole = false; }
+        try
+        {
+            if (Engine.FfmpegOld)
+            {
+                if (Quiet()) await Engine.InstallFfmpegAsync(null); else whole = false;
+            }
+        }
+        catch (Exception e) when (e is HttpRequestException or IOException or OperationCanceledException or UnauthorizedAccessException or InvalidDataException) { whole = false; }
+        return whole;
     }
 
     private void Checked() { saved.EngineChecked = DateTimeOffset.UtcNow.ToUnixTimeSeconds(); SaveSoon(); }

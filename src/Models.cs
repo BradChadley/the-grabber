@@ -108,6 +108,8 @@ public sealed class DownloadItem : Observable
     public (string Id, string Name)[] Taken { get { lock (gate) return [.. taken]; } }
     /// <summary>The usual speed while it downloaded, bytes a second (0 when it never said).</summary>
     public double UsualSpeed { get { lock (gate) return speedCount > 0 ? speedSum / speedCount : 0; } }
+    /// <summary>Where finished videos' ids are noted for this download (in its working folder), while it runs.</summary>
+    public volatile string? IdsPath;
     /// <summary>What a waiting row says instead of "Waiting for its turn" (the engine is being updated for it).</summary>
     public string? WaitNote;
     public Process? Proc;
@@ -159,7 +161,13 @@ public sealed class DownloadItem : Observable
         {
             string? id = Engine.Unquote(line[Engine.IdMark.Length..]);
             // The id is printed right after the file it belongs to.
-            if (id is { Length: > 0 }) lock (gate) { if (lastFile is not null) taken.Add((id, Path.GetFileName(lastFile))); lastFile = null; }
+            if (id is { Length: > 0 })
+            {
+                string? name;
+                lock (gate) { name = lastFile is null ? null : Path.GetFileName(lastFile); if (name is not null) taken.Add((id, name)); lastFile = null; }
+                // Into the working folder at once, so a crash or a pause later in the list cannot lose it.
+                if (name is not null && IdsPath is { } ids) Engine.NoteIds(Path.GetDirectoryName(ids)!, [(id, name)]);
+            }
         }
     }
 
@@ -400,19 +408,19 @@ public static class Lists
             catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
     }
 
-    /// <summary>The folder this list's videos went to last time, or null.</summary>
-    public static string? Folder(string? listId)
+    /// <summary>The folder this list's videos went to last time in this save folder, or null. (One for each save folder.)</summary>
+    public static string? Folder(string? listId, string saveDir)
     {
         if (string.IsNullOrEmpty(listId) || Store.Off) return null;
-        try { return System.IO.File.ReadAllText(FileFor(listId, ".folder")).Trim() is { Length: > 0 } dir ? dir : null; }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return null; }
+        try { return System.IO.File.ReadAllText(FileFor(listId + "|" + Path.GetFullPath(saveDir).TrimEnd('\\').ToLowerInvariant(), ".folder")).Trim() is { Length: > 0 } dir ? dir : null; }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException) { return null; }
     }
-    public static void SetFolder(string? listId, string folder)
+    public static void SetFolder(string? listId, string saveDir, string folder)
     {
         if (string.IsNullOrEmpty(listId) || Store.Off) return;
         lock (one)
-            try { Directory.CreateDirectory(Dir); System.IO.File.WriteAllText(FileFor(listId, ".folder"), folder); }
-            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+            try { Directory.CreateDirectory(Dir); System.IO.File.WriteAllText(FileFor(listId + "|" + Path.GetFullPath(saveDir).TrimEnd('\\').ToLowerInvariant(), ".folder"), folder); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException) { }
     }
 }
 

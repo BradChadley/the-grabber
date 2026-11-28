@@ -224,7 +224,6 @@ public static class Engine
 
     /// <summary>Every engine, helper and cut process this app started. Nothing is swapped for a newer copy while one lives.</summary>
     private static readonly List<Process> live = [];
-    private static void Track(Process p) { lock (swap) live.Add(p); }
     /// <summary>True while any process the app started is still running. Held under the swap lock, so nothing starts meanwhile.</summary>
     private static bool AnyRunning()
     {
@@ -246,9 +245,10 @@ public static class Engine
         try
         {
             var psi = new ProcessStartInfo(exe, ask) { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true };
-            using var p = Process.Start(psi);
+            Process? started;
+            lock (swap) { started = Process.Start(psi); if (started is not null) live.Add(started); }
+            using var p = started;
             if (p is null) return null;
-            Track(p);
             var line = p.StandardOutput.ReadLineAsync();
             _ = p.StandardError.ReadToEndAsync();
             if (!line.Wait(5000)) { Kill(p); return null; }
@@ -498,7 +498,8 @@ public static class Engine
             // A WebM holds only one kind of subtitles (WebVTT); any other kind would be left out without a word.
             if (r.Subs && r.Type == "webm") a.AddRange(["--sub-format", "vtt/best", "--convert-subs", "vtt"]);
         }
-        if (r.Sponsors) a.AddRange(["--sponsorblock-remove", "sponsor"]);
+        // Sponsors are cut from whole videos only: yt-dlp places them on the whole video's timeline, not a part's.
+        if (r.Sponsors && !r.IsPart) a.AddRange(["--sponsorblock-remove", "sponsor"]);
         if (r.IsPart && !r.Whole)
         {
             // The engine quiets ffmpeg in this mode; its own progress line (time= and speed=) is the only measure there is.
@@ -509,7 +510,7 @@ public static class Engine
                 && r.PartLength > 0 && r.ExpectBytes > 0)
             {
                 double pace = Math.Max(0.05, mb * (1 << 20) / (r.ExpectBytes / r.PartLength));
-                if (pace < 4) a.AddRange(["--downloader-args", "ffmpeg_i:-readrate " + pace.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture)]);
+                a.AddRange(["--downloader-args", "ffmpeg_i:-readrate " + pace.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture)]);
             }
             a.AddRange(["--download-sections", $"*{r.Start:0.##}-{(r.End > 0 ? r.End.ToString("0.##") : "inf")}"]);
             // A cut at the exact second means making the picture anew around the cut. For the smallest-file kinds that
@@ -559,9 +560,10 @@ public static class Engine
         a.Add(cut);
         foreach (var x in a) psi.ArgumentList.Add(x);
         double length = Math.Max(0.5, r.PartLength);
-        using var p = Process.Start(psi) ?? throw new EngineException("ffmpeg would not start.");
+        Process? started;
+        lock (swap) { started = Process.Start(psi); if (started is not null) live.Add(started); }
+        using var p = started ?? throw new EngineException("ffmpeg would not start.");
         Jobs.Adopt(p);
-        Track(p);
         running(p);
         // A pause or cancel that came in just before the cut started stops it at once.
         if (stopped()) Kill(p);
@@ -718,7 +720,12 @@ public static class Engine
                     looked = false;
                 }
             }
-            finally { TryDelete(zip); foreach (string n in names) { TryDelete(Path.Combine(BinDir, n + ".new")); TryDelete(Path.Combine(BinDir, n + ".old")); } }
+            finally
+            {
+                TryDelete(zip);
+                // An old copy is let go only once a working one is in its place.
+                foreach (string n in names) { TryDelete(Path.Combine(BinDir, n + ".new")); if (File.Exists(Path.Combine(BinDir, n))) TryDelete(Path.Combine(BinDir, n + ".old")); }
+            }
         });
     }
 

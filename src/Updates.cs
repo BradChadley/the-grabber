@@ -68,8 +68,15 @@ internal static class Updates
             bool standIn = Environment.GetEnvironmentVariable("GRAB_HOME") is { Length: > 0 };
             if (!(real || standIn) || !Directory.Exists(Engine.HomeDir)) return;
             // By name, not the whole folder: someone may have pointed "Save to" inside it, and their videos are theirs.
-            foreach (string own in (string[])["bin", "cache", "thumbs", "lists"])
+            foreach (string own in (string[])["bin", "cache", "thumbs"])
                 if (Path.Combine(Engine.HomeDir, own) is var dir && Directory.Exists(dir)) Directory.Delete(dir, true);
+            // The lists' memory file by file (only names the app makes), never the folder wholesale: it could hold videos.
+            if (Path.Combine(Engine.HomeDir, "lists") is var lists && Directory.Exists(lists))
+            {
+                foreach (string file in Directory.EnumerateFiles(lists))
+                    if (Path.GetFileNameWithoutExtension(file) is { Length: 32 } stem && stem.All(Uri.IsHexDigit) && Path.GetExtension(file) is ".txt" or ".folder") File.Delete(file);
+                if (!Directory.EnumerateFileSystemEntries(lists).Any()) Directory.Delete(lists);
+            }
             foreach (string own in (string[])["state.json", "state.json.part", "check.log"]) File.Delete(Path.Combine(Engine.HomeDir, own));
             if (!Directory.EnumerateFileSystemEntries(Engine.HomeDir).Any()) Directory.Delete(Engine.HomeDir);
         }
