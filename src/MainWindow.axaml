@@ -342,5 +342,9 @@
         <ContentControl Name="SheetRows" />
       </StackPanel>
     </Border>
+
+    <!-- The start: the window's own dark color over everything, fading away once the first frame is on screen, so
+         the app comes up out of the dark instead of popping in (see MainWindow.Boot). -->
+    <Border Name="Veil" Grid.RowSpan="2" Classes="veil" Background="{StaticResource Bg}" IsHitTestVisible="False" />
   </Grid>
 </Window>

@@ -119,6 +119,10 @@
     </Style>
 
     <!-- The Settings panel and the dimming behind it. Both are always there and simply come into view. -->
+    <Style Selector="Border.veil">
+      <Setter Property="Transitions"><Transitions><DoubleTransition Property="Opacity" Duration="0:0:0.32" Easing="CubicEaseOut" /></Transitions></Setter>
+    </Style>
+    <Style Selector="Border.veil.gone"><Setter Property="Opacity" Value="0" /></Style>
     <Style Selector="Border.scrim">
       <!-- Dimmed by the color itself, not by making a black sheet see-through: the second way costs a copy of the whole window. -->
       <Setter Property="Background" Value="#00000000" />

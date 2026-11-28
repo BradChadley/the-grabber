@@ -19,6 +19,7 @@ public partial class MainWindow : Window
         DataContext = vm;
         // A check or a picture of the app opens behind whatever the person at the PC is doing, and takes no typing from them.
         if (Demo.On || Demo.Checking) ShowActivated = false;
+        Boot();
         // The window is as tall as what is in it: short with only the name and the box, growing as a link's card or
         // the list of downloads eases in (it follows them frame by frame), up to nearly the height of the screen, past
         // which the page scrolls. Only the width is the user's to set, and only that is remembered.
@@ -70,6 +71,50 @@ public partial class MainWindow : Window
         Closed += (_, _) => { if (vm.SavedOk) Updates.ApplyOnExit(restart); };
         Closing += (_, _) => { Notice.Hide(Handle); Notice.Release(); Taskbar.Set(Handle, null); Taskbar.Release(); if (WindowState == WindowState.Normal) vm.RememberSize(Width, Height); vm.Close(); };
         AddHandler(KeyDownEvent, KeysDown, RoutingStrategies.Tunnel);
+    }
+
+    /// <summary>
+    /// A start with no flash. Windows shows a new window before the app has drawn anything in it, as a plain white
+    /// box (filmed: 5 frames, 83 ms). So the window is kept out of sight (Windows' "cloak", which still lets it be
+    /// drawn) until its first frame is ready, then shown already dark and whole; the content then eases up out of the
+    /// dark as the veil over it fades. With Windows' animations off, it simply appears. Pictures of the app skip all of this.
+    /// </summary>
+    private void Boot()
+    {
+        nint handle = Handle;
+        if (Demo.On && Demo.Shot is not null || handle == 0) { Veil.IsVisible = false; return; }
+        Native.DarkFrame(handle);
+        bool hidden = Native.Cloak(handle, true);
+        bool shown = false;
+        void Show()
+        {
+            if (shown) return;
+            shown = true;
+            if (hidden) Native.Cloak(handle, false);
+            if (Reveal.Still) { Veil.IsVisible = false; return; }
+            // One frame with the veil in place after the window is in view, then it fades.
+            RequestAnimationFrame(_ =>
+            {
+                Veil.Classes.Add("gone");
+                DispatcherTimer.RunOnce(() => Veil.IsVisible = false, TimeSpan.FromMilliseconds(360));
+            });
+        }
+        // Shown only once a frame has really been drawn (the renderer says so) and Windows has put it on screen.
+        // Two, in fact: the window fits itself to its contents just after the first. (Counting frame callbacks was
+        // not enough: one start in three still showed a white frame.)
+        Opened += async (_, _) =>
+        {
+            try
+            {
+                if (Avalonia.Rendering.Composition.ElementComposition.GetElementVisual(this)?.Compositor is { } compositor)
+                    for (int i = 0; i < 2; i++) await compositor.RequestCompositionBatchCommitAsync().Rendered;
+            }
+            catch (Exception e) when (e is InvalidOperationException or OperationCanceledException) { }
+            Native.Flush();
+            Show();
+        };
+        // Whatever happens, the window is never left out of sight.
+        DispatcherTimer.RunOnce(Show, TimeSpan.FromSeconds(1.5));
     }
 
     /// <summary>

@@ -71,6 +71,15 @@ internal static partial class Native
         SetForegroundWindow(window);
     }
 
+    [LibraryImport("dwmapi.dll")] private static partial int DwmSetWindowAttribute(nint window, int attribute, ref int value, int size);
+    /// <summary>Keeps a window out of sight while still letting it be drawn (DWMWA_CLOAK). True when it worked.</summary>
+    public static bool Cloak(nint window, bool on) { int value = on ? 1 : 0; return DwmSetWindowAttribute(window, 13, ref value, sizeof(int)) == 0; }
+    [LibraryImport("dwmapi.dll")] private static partial int DwmFlush();
+    /// <summary>Waits for Windows to put what was drawn on screen.</summary>
+    public static void Flush() => DwmFlush();
+    /// <summary>Asks Windows to draw the window's own edges dark (DWMWA_USE_IMMERSIVE_DARK_MODE).</summary>
+    public static void DarkFrame(nint window) { int on = 1; DwmSetWindowAttribute(window, 20, ref on, sizeof(int)); }
+
     /// <summary>Windows' own "Animation effects" switch; when it is off, this app holds still too.</summary>
     public static bool AnimationsOn() => !SystemParametersInfo(0x1042, 0, out int on, 0) || on != 0;
 }
