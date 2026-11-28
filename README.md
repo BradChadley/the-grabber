@@ -6,11 +6,13 @@ Paste a link, get the video. A small Windows app that puts a plain, fast screen 
 
 - One screen: the link box, the choices for that link, and the downloads list.
 - Sizes as plain tiles (Best, 1080p, 720p, Audio only), always with sound.
-- Playlists (pick which videos), several links at once, a cut-out part, subtitles, skip sponsors.
-- File types: MP4 that plays everywhere, the smallest file (WebM, with the AV1 or VP9 picture), or as the site has it.
+- Playlists and channels (pick which videos, or only the ones not downloaded before), several links at once, subtitles, skip sponsors.
+- A cut-out part, with progress. From YouTube, when it is quicker, the whole video is downloaded and the part cut on the PC (measured: 48 s instead of nearly three minutes for five minutes of 720p).
+- File types: MP4 that plays everywhere, the smallest file (WebM, with the AV1 or VP9 picture), or as the site has it. Video files carry their title, channel, date and chapters, and an MP4 its cover picture.
+- Pause, resume and cancel on each row, "Try all again" when several did not work, how many at once and a speed limit in Settings.
 - Sign-in from a browser or a cookies file, used only when a site asks for one.
 - Undo (Ctrl+Z) for a cleared link, a row removed from the list, or a canceled download.
-- On a PC that has none of them, it fetches yt-dlp, ffmpeg and deno itself, and keeps yt-dlp current.
+- On a PC that has none of them, it fetches yt-dlp, ffmpeg and deno itself, and keeps its own copies current (yt-dlp and deno daily, ffmpeg monthly). A download or read that fails in a way a newer yt-dlp might fix updates it and tries once more by itself.
 - Opens in about 0.2 s and holds about 16 to 26 MB.
 
 Built with C# and Avalonia 12 on .NET 10, compiled to one native exe.
@@ -22,8 +24,9 @@ Built with C# and Avalonia 12 on .NET 10, compiled to one native exe.
 | The installed app | `%LOCALAPPDATA%\TheGrabberApp` |
 | The engine (yt-dlp, deno, ffmpeg) | `%LOCALAPPDATA%\TheGrabber\bin` |
 | The list and settings | `%LOCALAPPDATA%\TheGrabber\state.json` |
+| Which videos of each list were taken | `%LOCALAPPDATA%\TheGrabber\lists` |
 
-Uninstalling (Windows Settings, Apps) removes all three. What was downloaded stays where it was saved.
+Uninstalling (Windows Settings, Apps) removes all of them. What was downloaded stays where it was saved.
 
 ## Scripts
 

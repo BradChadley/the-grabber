@@ -201,6 +201,47 @@
       </Setter>
     </Style>
     <Style Selector="Button.cap:pointerover"><Setter Property="Background" Value="{StaticResource Card2}" /></Style>
+
+    <!-- A download's round marks: Pause or Resume, and Cancel. Quiet gray at rest; under the pointer the circle fills
+         softly and the mark brightens. Resume is the thing to do next, so it takes the app's color. -->
+    <Style Selector="Button.icon">
+      <Setter Property="Width" Value="34" /><Setter Property="Height" Value="34" /><Setter Property="CornerRadius" Value="17" />
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="Cursor" Value="Hand" />
+      <Setter Property="RenderTransform" Value="none" />
+      <Setter Property="Transitions">
+        <Transitions>
+          <BrushTransition Property="Background" Duration="0:0:0.15" />
+          <TransformOperationsTransition Property="RenderTransform" Duration="0:0:0.1" />
+        </Transitions>
+      </Setter>
+      <Setter Property="Template">
+        <ControlTemplate>
+          <Border Background="{TemplateBinding Background}" CornerRadius="{TemplateBinding CornerRadius}"><ContentPresenter Content="{TemplateBinding Content}" HorizontalAlignment="Center" VerticalAlignment="Center" /></Border>
+        </ControlTemplate>
+      </Setter>
+    </Style>
+    <Style Selector="Button.icon:pointerover"><Setter Property="Background" Value="{StaticResource Card2}" /></Style>
+    <Style Selector="Button.icon:focus-visible"><Setter Property="Background" Value="{StaticResource Card2}" /></Style>
+    <Style Selector="Button.icon:pressed"><Setter Property="RenderTransform" Value="scale(0.92)" /></Style>
+    <Style Selector="Button.icon Path">
+      <Setter Property="Width" Value="14" /><Setter Property="Height" Value="14" />
+      <Setter Property="Stroke" Value="{StaticResource Muted}" />
+      <Setter Property="Transitions">
+        <Transitions>
+          <BrushTransition Property="Stroke" Duration="0:0:0.15" />
+          <BrushTransition Property="Fill" Duration="0:0:0.15" />
+          <DoubleTransition Property="Opacity" Duration="0:0:0.18" />
+          <TransformOperationsTransition Property="RenderTransform" Duration="0:0:0.18" />
+        </Transitions>
+      </Setter>
+    </Style>
+    <Style Selector="Button.icon:pointerover Path"><Setter Property="Stroke" Value="{StaticResource Text}" /></Style>
+    <Style Selector="Button.icon Path.play"><Setter Property="Opacity" Value="0" /><Setter Property="RenderTransform" Value="scale(0.6)" /><Setter Property="Stroke" Value="{StaticResource Loud}" /><Setter Property="Fill" Value="{StaticResource Loud}" /></Style>
+    <Style Selector="Button.icon.paused Path.play"><Setter Property="Opacity" Value="1" /><Setter Property="RenderTransform" Value="none" /></Style>
+    <Style Selector="Button.icon.paused:pointerover Path.play"><Setter Property="Stroke" Value="{StaticResource LoudHot}" /><Setter Property="Fill" Value="{StaticResource LoudHot}" /></Style>
+    <Style Selector="Button.icon Path.pause"><Setter Property="RenderTransform" Value="none" /></Style>
+    <Style Selector="Button.icon.paused Path.pause"><Setter Property="Opacity" Value="0" /><Setter Property="RenderTransform" Value="scale(0.6)" /></Style>
     <Style Selector="Button.cap.close:pointerover"><Setter Property="Background" Value="#B23A2E" /></Style>
     <!-- The gear: it brightens under the pointer and makes a sixth of a turn while Settings is open. -->
     <Style Selector="Path.gear">
@@ -312,6 +353,7 @@
     <Style Selector="Window.still Border.scrim"><Setter Property="Transitions"><Transitions /></Setter></Style>
     <Style Selector="Window.still Border.sheet"><Setter Property="Transitions"><Transitions /></Setter></Style>
     <Style Selector="Window.still Path.gear"><Setter Property="Transitions"><Transitions /></Setter></Style>
+    <Style Selector="Window.still Button.icon Path"><Setter Property="Transitions"><Transitions /></Setter></Style>
     <Style Selector="Window.still ToggleButton.sw /template/ Border"><Setter Property="Transitions"><Transitions /></Setter></Style>
   </Application.Styles>
 </Application>

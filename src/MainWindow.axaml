@@ -53,7 +53,7 @@
             <Grid ColumnDefinitions="Auto,*">
               <Border Classes.pulse="{Binding Pulse}" Width="168" Height="94" CornerRadius="8" Background="{StaticResource Card2}" />
               <StackPanel Grid.Column="1" Margin="16,0,0,0" VerticalAlignment="Center" Spacing="10">
-                <TextBlock Classes="muted" Text="Reading the link" />
+                <TextBlock Classes="muted" Text="{Binding ReadingText}" />
                 <Border Classes.pulse="{Binding Pulse}" Height="12" Width="260" CornerRadius="4" HorizontalAlignment="Left" Background="{StaticResource Card2}" />
                 <Border Classes.pulse="{Binding Pulse}" Height="12" Width="150" CornerRadius="4" HorizontalAlignment="Left" Background="{StaticResource Card2}" />
               </StackPanel>
@@ -114,6 +114,13 @@
                   <TextBlock Classes="muted" Text="Videos" VerticalAlignment="Center" />
                   <TextBlock Grid.Column="1" Text="{Binding PickText}" VerticalAlignment="Center" />
                   <Button Grid.Column="2" Classes="link" Content="{Binding PickLink}" Click="PickClick" Margin="0,0,-8,0" />
+                </Grid>
+              </Border>
+              <Border Classes="row" IsVisible="{Binding CanNewOnly}">
+                <Grid ColumnDefinitions="130,*,Auto">
+                  <TextBlock Classes="muted" Text="Only new ones" VerticalAlignment="Center" />
+                  <TextBlock Grid.Column="1" Text="{Binding NewText}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                  <ToggleButton Grid.Column="2" Classes="sw" IsChecked="{Binding NewOnly}" ToolTip.Tip="Leaves out the videos of this list you have downloaded before. Remembered for this list." />
                 </Grid>
               </Border>
               <l:Reveal IsOpen="{Binding Picking}" Veil="{StaticResource Card}">
@@ -191,7 +198,11 @@
         <!-- Downloads: nowhere to be seen until there is one; then the heading and the list ease in together. -->
         <l:Reveal IsOpen="{Binding HasItems}">
         <StackPanel>
-        <TextBlock Classes="h3" Text="Downloads" Margin="0,36,0,14" />
+        <Panel Margin="0,36,0,14">
+          <TextBlock Classes="h3" Text="Downloads" VerticalAlignment="Center" />
+          <!-- When more than one did not work, they can all go again at once. -->
+          <Button Classes="link main" Content="Try all again" Click="TryAllClick" IsVisible="{Binding HasManyFailed}" HorizontalAlignment="Right" Margin="0,0,-8,0" />
+        </Panel>
         <Border Classes="card">
           <StackPanel>
             <ItemsControl ItemsSource="{Binding Items}" Margin="0,-1,0,0">
@@ -221,9 +232,22 @@
                             </Border>
                           </l:Reveal>
                         </StackPanel>
-                        <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,-8,0">
+                        <!-- Finished or failed: plain words (Play, Show in folder, Try again, Remove). -->
+                        <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,-8,0" IsVisible="{Binding !IsActive}">
                           <Button Classes="link" Classes.main="{Binding FirstLoud}" Content="{Binding First}" Click="FirstClick" />
                           <Button Classes="link" Content="{Binding Second}" Click="SecondClick" />
+                        </StackPanel>
+                        <!-- Under way or paused: two round marks. Pause's two bars give way to Resume's play mark, which takes the color. -->
+                        <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center" Spacing="2" Margin="0,0,-4,0" IsVisible="{Binding IsActive}">
+                          <Button Classes="icon" Classes.paused="{Binding IsPaused}" Click="FirstClick" ToolTip.Tip="{Binding First}" AutomationProperties.Name="{Binding First}">
+                            <Panel>
+                              <Path Classes="pause" Data="M4,2 L4,12 M10,2 L10,12" StrokeThickness="2" StrokeLineCap="Round" />
+                              <Path Classes="play" Data="M4.2,1.8 L12.4,7 L4.2,12.2 Z" StrokeThickness="1.4" StrokeJoin="Round" />
+                            </Panel>
+                          </Button>
+                          <Button Classes="icon" Click="SecondClick" ToolTip.Tip="{Binding Second}" AutomationProperties.Name="{Binding Second}">
+                            <Path Classes="mark" Data="M2.5,2.5 L11.5,11.5 M11.5,2.5 L2.5,11.5" StrokeThickness="1.6" StrokeLineCap="Round" />
+                          </Button>
                         </StackPanel>
                       </Grid>
                     </Border>
@@ -258,12 +282,35 @@
             <Button Grid.Column="3" Classes="link main" Content="{Binding AppWord}" Click="AppClick" IsVisible="{Binding HasAppWord}" Margin="0,0,-8,0" />
           </Grid>
         </Border>
-        <Border Classes="row set" ToolTip.Tip="yt-dlp does the downloading. The Grabber keeps it up to date by itself, once a day">
+        <Border Classes="row set" ToolTip.Tip="yt-dlp does the downloading. The Grabber keeps it and its helpers up to date by itself, once a day, and updates it and tries again when a download fails">
           <Grid ColumnDefinitions="30,108,*,Auto">
             <Path Classes="sym" Data="M9.2,1.2 L3.2,9 L7.6,9 L6.6,14.8 L12.8,6.8 L8.3,6.8 Z" />
             <TextBlock Grid.Column="1" Classes="muted" Text="Engine" VerticalAlignment="Center" />
             <TextBlock Grid.Column="2" Text="{Binding EngineText}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
             <Button Grid.Column="3" Classes="link main" Content="Update" Click="UpdateEngineClick" Margin="0,0,-8,0" />
+          </Grid>
+        </Border>
+        <Border Classes="row set" ToolTip.Tip="yt-dlp's two helpers: deno reads YouTube's pages, ffmpeg joins picture and sound. The app's own copies are kept up to date; ones you installed yourself are left alone">
+          <Grid ColumnDefinitions="30,108,*">
+            <Path Classes="sym" Data="M2,5 L14,5 M2,11 L14,11 M5,2.5 L5,7.5 M11,8.5 L11,13.5" />
+            <TextBlock Grid.Column="1" Classes="muted" Text="Helpers" VerticalAlignment="Center" />
+            <TextBlock Grid.Column="2" Text="{Binding HelpersText}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+          </Grid>
+        </Border>
+        <Border Classes="row set">
+          <Grid ColumnDefinitions="30,108,*,Auto">
+            <Path Classes="sym" Data="M1.5,4 L9.5,4 M1.5,8 L12,8 M1.5,12 L14.5,12" />
+            <TextBlock Grid.Column="1" Classes="muted" Text="At once" VerticalAlignment="Center" />
+            <TextBlock Grid.Column="2" Text="{Binding AtOnceText}" VerticalAlignment="Center" />
+            <Button Grid.Column="3" Classes="link" Content="Change" Click="AtOnceClick" Margin="0,0,-8,0" />
+          </Grid>
+        </Border>
+        <Border Classes="row set" ToolTip.Tip="Leaves room on the line for everything else. Applies to downloads that start after the change">
+          <Grid ColumnDefinitions="30,108,*,Auto">
+            <Path Classes="sym" Data="M2,12.5 A6.2,6.2 0 1 1 14,12.5 M8,12 L10.8,6.6" />
+            <TextBlock Grid.Column="1" Classes="muted" Text="Speed limit" VerticalAlignment="Center" />
+            <TextBlock Grid.Column="2" Text="{Binding RateText}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+            <Button Grid.Column="3" Classes="link" Content="Change" Click="RateClick" Margin="0,0,-8,0" />
           </Grid>
         </Border>
         <Border Classes="row set" ToolTip.Tip="Used only when a site asks for a sign-in, such as age-restricted or members-only videos">

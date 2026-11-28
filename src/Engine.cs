@@ -32,7 +32,25 @@ public sealed class Request
     public string[]? Ids { get; set; }
     /// <summary>The site wanted a sign-in for this one, so the chosen browser's sign-in goes along.</summary>
     public bool SignIn { get; set; }
+    /// <summary>A cut-out part is taken by downloading the whole video and cutting it here (see Engine.CutAsync), which
+    /// is far faster when the part is a good share of the video: YouTube hands a part out at under twice playback speed.</summary>
+    public bool Whole { get; set; }
+    /// <summary>The tallest picture the site has at the size asked for, for guessing how long cutting takes.</summary>
+    public int Tall { get; set; }
+    /// <summary>The list's own id, so the videos taken from it can be remembered (see Lists).</summary>
+    public string? ListId { get; set; }
+    /// <summary>Only the new videos of a list: they join the list's folder from last time, if it is there, instead of a new one.</summary>
+    public bool Adding { get; set; }
+    /// <summary>The download already failed once, the engine was brought up to date, and this is its one more try.</summary>
+    public bool Retried { get; set; }
     public const int Best = 100000;
+    /// <summary>The whole video's length in seconds, as read (0 when not known).</summary>
+    public double Length { get; set; }
+    /// <summary>For a part cut here: the share of the whole wait the cutting is expected to take, so one line can show both.</summary>
+    public double CutShare { get; set; }
+    [System.Text.Json.Serialization.JsonIgnore] public bool IsPart => Start > 0 || End > 0;
+    /// <summary>How long the part is, in seconds; 0 when it is the whole video or not known.</summary>
+    [System.Text.Json.Serialization.JsonIgnore] public double PartLength => IsPart && (End > 0 || Length > 0) ? Math.Max(0, (End > 0 ? End : Length) - Start) : 0;
 }
 
 public sealed class VideoInfo
@@ -45,6 +63,8 @@ public sealed class VideoInfo
     /// <summary>The videos of a playlist, in order, for picking some of them.</summary>
     public readonly List<(string Id, string Title, double Duration)> Entries = [];
     public int Count;
+    /// <summary>A playlist's or channel's own id.</summary>
+    public string? ListId;
     public string? InfoFile;
     /// <summary>More than one link pasted at once: nothing is read ahead, each is fetched when its turn comes.</summary>
     public string[]? Batch;
@@ -159,6 +179,8 @@ public static class Engine
             // ffmpeg is only whole with ffprobe beside it.
             ffmpegDir = Find("ffmpeg.exe", "ffprobe.exe", BinDir) is { } f ? Path.GetDirectoryName(f) : null;
             deno = Find("deno.exe", null, BinDir);
+            // yt-dlp needs deno 2 or newer. An older one found elsewhere on the PC counts as none, so the app's own is fetched.
+            if (deno is not null && !Owns(deno) && ToolVersion(deno, "--version") is { } said && Major(said.Split(' ').ElementAtOrDefault(1)) is > 0 and < 2) deno = null;
             looked = true;
         }
     }
@@ -175,7 +197,31 @@ public static class Engine
         return Is("youtube.com") || Is("youtu.be") || Is("youtube-nocookie.com");
     }
     /// <summary>True when the engine in use is this app's own copy, not one found elsewhere on the PC.</summary>
-    public static bool OwnsYtDlp => YtDlp is { } path && path.StartsWith(BinDir, StringComparison.OrdinalIgnoreCase);
+    public static bool OwnsYtDlp => YtDlp is { } path && Owns(path);
+    /// <summary>deno and ffmpeg are kept current only when they are the app's own; a copy the user put on the PC is theirs to keep.</summary>
+    public static bool OwnsDeno { get { Look(); return deno is not null && Owns(deno); } }
+    public static bool OwnsFfmpeg { get { Look(); return ffmpegDir is not null && Owns(Path.Combine(ffmpegDir, "ffmpeg.exe")); } }
+    public static string? DenoPath { get { Look(); return deno; } }
+    public static string? FfmpegPath { get { Look(); return ffmpegDir is null ? null : Path.Combine(ffmpegDir, "ffmpeg.exe"); } }
+    private static bool Owns(string path) => Path.GetFullPath(path).StartsWith(Path.GetFullPath(BinDir).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
+    private static int Major(string? version) => version is not null && int.TryParse(version.TrimStart('v').Split('.')[0], out int major) ? major : 0;
+
+    /// <summary>The first line a helper prints when asked its version, or null. Waits a few seconds at most.</summary>
+    public static string? ToolVersion(string exe, string ask)
+    {
+        try
+        {
+            var psi = new ProcessStartInfo(exe, ask) { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true };
+            using var p = Process.Start(psi);
+            if (p is null) return null;
+            var line = p.StandardOutput.ReadLineAsync();
+            _ = p.StandardError.ReadToEndAsync();
+            if (!line.Wait(5000)) { Kill(p); return null; }
+            p.WaitForExit(2000); Kill(p);
+            return line.Result?.Trim();
+        }
+        catch (Exception e) when (e is System.ComponentModel.Win32Exception or InvalidOperationException or IOException or AggregateException) { return null; }
+    }
 
     private static string? Find(string exe, string? beside, params string[] first)
     {
@@ -292,6 +338,7 @@ public static class Engine
         if (Str(root, "_type") == "playlist")
         {
             info.IsPlaylist = true;
+            info.ListId = Str(root, "id") is { Length: > 0 } listId ? (Str(root, "extractor_key") ?? "") + "-" + listId : null;
             info.Count = (int)Num(root, "playlist_count");
             if (root.TryGetProperty("entries", out var entries) && entries.ValueKind == JsonValueKind.Array)
             {
@@ -347,7 +394,10 @@ public static class Engine
     private const string NotMediaExt = "unknown_video";
     public const string NotMediaText = "That link is a file, not a video or sound. A browser will download it.";
 
-    public const string ProgressMark = "GRAB|", TitleMark = "GRABT|", ListMark = "GRABL|", FileMark = "GRABF|";
+    public const string ProgressMark = "GRAB|", TitleMark = "GRABT|", ListMark = "GRABL|", FileMark = "GRABF|", IdMark = "GRABI|";
+
+    /// <summary>The most a download may take of the line, as yt-dlp writes it ("5M" is 5 MB a second); "" for no limit.</summary>
+    public static string RateLimit = "";
 
     /// <summary>The command line for a download. <paramref name="cookies"/> is a private copy of the cookies file, if one was made; delete it when the run ends.</summary>
     public static List<string> DownloadArgs(Request r, string stage, bool useInfo, out string? cookies)
@@ -361,6 +411,8 @@ public static class Engine
             "--print", "before_dl:" + TitleMark + "%(playlist_autonumber|0)s|%(n_entries|0)s|%(title)j",
             "--print", "before_dl:" + ListMark + "%(playlist_title|)j",
             "--print", "after_move:" + FileMark + "%(filepath)j",
+            // Each video's own id once it is whole, so a list remembers which of its videos have been taken.
+            "--print", "after_move:" + IdMark + "%(id)j",
             "-P", stage,
             // One name for everything: a lone video is "Title.mp4"; inside a list each gets its place in the list first
             // ("3 - Title.mp4"), which keeps the order and keeps two videos with one title apart. Whether a link is a
@@ -368,6 +420,7 @@ public static class Engine
             "-o", "%(playlist_index&{} - |)s%(title).180B.%(ext)s",
         };
         if (r.SignIn) a.AddRange(CookieArgs(out cookies));
+        if (RateLimit.Length > 0) a.AddRange(["--limit-rate", RateLimit]);
         if (r.Items is { Length: > 0 }) a.AddRange(["--playlist-items", r.Items]);
         // The picked videos by their own ids as well (see Request.Ids). Very long lists skip this to keep the command line sane.
         // A link queued unread can turn out to be a plain file (a program, a zip): that is never fetched as if it were
@@ -396,13 +449,20 @@ public static class Engine
             // only the older kinds cannot be put in a WebM; there the file stays an MP4.
             else if (r.Type == "webm") a.AddRange(["-S", height + ",vcodec:av01,acodec:opus", "--merge-output-format", "webm/mp4"]);
             else a.AddRange(["-S", height]);
+            // The title, the channel, the date and the chapters go into the file, and in an MP4 the cover picture too.
+            // (yt-dlp cannot put a picture into a WebM, and with "as the site has it" the kind of file is not known ahead;
+            // asking for one where it cannot go fails the whole download.)
+            a.AddRange(["--embed-metadata", "--embed-chapters"]);
+            if (r.Type == "mp4") a.Add("--embed-thumbnail");
             if (r.Subs) a.AddRange(["--embed-subs", "--write-subs", "--write-auto-subs", "--sub-langs", "en.*,en"]);
             // A WebM holds only one kind of subtitles (WebVTT); any other kind would be left out without a word.
             if (r.Subs && r.Type == "webm") a.AddRange(["--sub-format", "vtt/best", "--convert-subs", "vtt"]);
         }
         if (r.Sponsors) a.AddRange(["--sponsorblock-remove", "sponsor"]);
-        if (r.Start > 0 || r.End > 0)
+        if (r.IsPart && !r.Whole)
         {
+            // The engine quiets ffmpeg in this mode; its own progress line (time= and speed=) is the only measure there is.
+            a.AddRange(["--downloader-args", "ffmpeg:-stats"]);
             a.AddRange(["--download-sections", $"*{r.Start:0.##}-{(r.End > 0 ? r.End.ToString("0.##") : "inf")}"]);
             // A cut at the exact second means making the picture anew around the cut. For the smallest-file kinds that
             // is far too slow (measured on a five-minute part: a quarter of it made in over two minutes, against the
@@ -415,6 +475,63 @@ public static class Engine
         return a;
     }
 
+    // ---- cutting a part out of a whole download --------------------------------------------------------------------
+
+    private const string CutDir = ".cut", CutDone = "done";
+
+    /// <summary>
+    /// Cuts the part asked for out of a whole download, in the download's working folder. An MP4's picture is made anew
+    /// around the cut so it starts on the exact second (measured: 28 s for five minutes of 720p at 60 frames, where the
+    /// engine's own way took 163 s, held back by how fast YouTube hands out a part). Every other kind is copied as it
+    /// is, as before: sound cuts cleanly anyway, and a WebM's picture starts at its whole frame just before the mark.
+    /// The cut is written beside the file and only replaces it once whole; a cut that was finished is never cut again,
+    /// so a resume after a pause or a crash cannot shorten the part twice.
+    /// </summary>
+    public static async Task CutAsync(Request r, string stage, string file, Action<Process?> running, Action<double> progress)
+    {
+        Look();
+        if (ffmpegDir is null) throw new EngineException("ffmpeg is missing, so the part could not be cut out.");
+        string dir = Path.Combine(stage, CutDir), name = Path.GetFileName(file), done = Path.Combine(dir, CutDone);
+        if (File.Exists(done) && File.ReadAllText(done).Trim() == name) return;
+        Directory.CreateDirectory(dir);
+        string cut = Path.Combine(dir, name);
+        var psi = new ProcessStartInfo(Path.Combine(ffmpegDir, "ffmpeg.exe"))
+        {
+            UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true,
+            StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8,
+        };
+        var a = new List<string> { "-hide_banner", "-nostdin", "-nostats", "-v", "error", "-y", "-progress", "pipe:1", "-ss", r.Start.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture) };
+        if (r.End > 0) a.AddRange(["-to", r.End.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture)]);
+        a.AddRange(["-i", file, "-map", "0", "-c", "copy"]);
+        // "V" is the picture itself, not a cover picture that rides along (that one is copied as it is).
+        bool make = r.Height > 0 && r.Type == "mp4" && Path.GetExtension(file).Equals(".mp4", StringComparison.OrdinalIgnoreCase);
+        if (make) a.AddRange(["-c:V", "libx264", "-preset", "veryfast", "-crf", "20"]);
+        a.Add(cut);
+        foreach (var x in a) psi.ArgumentList.Add(x);
+        double length = Math.Max(0.5, r.PartLength);
+        using var p = Process.Start(psi) ?? throw new EngineException("ffmpeg would not start.");
+        Jobs.Adopt(p);
+        running(p);
+        string? error = null;
+        try
+        {
+            var errors = Task.Run(async () => { while (await p.StandardError.ReadLineAsync() is { } l) if (l.Trim().Length > 0) error ??= l.Trim(); });
+            while (await p.StandardOutput.ReadLineAsync() is { } line)
+                if (line.StartsWith("out_time_us=", StringComparison.Ordinal) && long.TryParse(line.AsSpan(12), out long us) && us > 0)
+                    progress(Math.Clamp(us / 1e6 / length, 0, 1));
+            await errors; await p.WaitForExitAsync();
+        }
+        finally { running(null); Kill(p); }
+        if (p.ExitCode != 0 || !File.Exists(cut) || new FileInfo(cut).Length == 0)
+        {
+            TryDelete(cut);
+            throw new EngineException("The part could not be cut out" + (error is null ? "." : ": " + (error.Length > 120 ? error[..120] + "…" : error)));
+        }
+        File.Move(cut, file, true);
+        File.WriteAllText(done, name);
+        progress(1);
+    }
+
     public static string? LastError(string errors)
     {
         string? last = null;
@@ -425,6 +542,20 @@ public static class Engine
     {
         foreach (var line in errors.Split('\n')) if (line.StartsWith("ERROR", StringComparison.Ordinal) && test(line)) return line.Trim();
         return null;
+    }
+
+    /// <summary>
+    /// Whether a failure could be the engine's own, the kind a newer yt-dlp fixes when a site has changed. Not when the
+    /// reason is plainly the user's or the video's: a sign-in, a private or removed video, a full drive, no connection,
+    /// a file that is not a video, a missing helper.
+    /// </summary>
+    public static bool MaybeEngine(string? error)
+    {
+        if (string.IsNullOrWhiteSpace(error) || error == NotMediaText || WantsSignIn(error) || CookieTrouble(error)) return false;
+        bool Has(string s) => error.Contains(s, StringComparison.OrdinalIgnoreCase);
+        return !(Has("Private video") || Has("Video unavailable") || Has("has been removed") || Has("not available") || Has("No space left") || Has("drive is full")
+            || Has("getaddrinfo") || Has("timed out") || Has("Temporary failure") || Has("Could not reach") || Has("Could not write") || Has("HTTP Error 404") || Has("HTTP Error 410")
+            || Has("HTTP Error 429") || Has("is missing") || Has("would not start") || Has("Canceled") || Has("copyright") || Has("live event will begin") || Has("Premieres in"));
     }
 
     /// <summary>Whether a failed try that used saved link details is worth one fresh try: only when the details look stale.</summary>
@@ -566,10 +697,29 @@ public static class Engine
     }
 
     /// <summary>The newest yt-dlp its makers have published, read from where their "latest" page lands.</summary>
-    public static async Task<string?> LatestVersionAsync()
+    public static Task<string?> LatestVersionAsync() => LatestTagAsync(YtDlpLatest);
+    public const string DenoLatest = "https://github.com/denoland/deno/releases/latest";
+    /// <summary>The newest deno, as "2.9.8".</summary>
+    public static async Task<string?> LatestDenoAsync() => (await LatestTagAsync(DenoLatest))?.TrimStart('v');
+    /// <summary>The app's own deno's version ("2.9.8"), or null.</summary>
+    public static Task<string?> DenoVersionAsync() => Task.Run(() => DenoPath is { } exe && ToolVersion(exe, "--version") is { } line && line.Split(' ') is { Length: > 1 } words ? words[1] : null);
+    /// <summary>ffmpeg's version in a few words: "9.0.2", or for a daily build the day it was made.</summary>
+    public static Task<string?> FfmpegVersionAsync() => Task.Run(() =>
+    {
+        if (FfmpegPath is not { } exe || ToolVersion(exe, "-version") is not { } line) return null;
+        string word = line.Split(' ').ElementAtOrDefault(2) ?? "";
+        // A daily build names itself by its place in ffmpeg's history ("N-121580-g1234abcd-20261127"); its date says more.
+        if (word.StartsWith("N-", StringComparison.Ordinal) || word.Length == 0) return "build of " + Words.Day(File.GetLastWriteTime(exe));
+        int dash = word.IndexOf('-');
+        return dash > 0 ? word[..dash] : word;
+    });
+    /// <summary>The app's own ffmpeg is renewed once it is a month old: its makers rebuild it daily, and it is 170 MB.</summary>
+    public static bool FfmpegOld => OwnsFfmpeg && FfmpegPath is { } exe && DateTime.Now - File.GetLastWriteTime(exe) > TimeSpan.FromDays(30);
+
+    private static async Task<string?> LatestTagAsync(string url)
     {
         using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(30));
-        using var request = new HttpRequestMessage(HttpMethod.Head, YtDlpLatest);
+        using var request = new HttpRequestMessage(HttpMethod.Head, url);
         using var response = await Net.Http.SendAsync(request, limit.Token);
         if (!response.IsSuccessStatusCode) return null;
         string? landed = response.RequestMessage?.RequestUri?.AbsolutePath;
@@ -669,8 +819,17 @@ public static class Engine
 
         if (listName is not null)
         {
+            string target = Path.Combine(r.Dir, Clean(listName));
+            // The new videos of a list taken before go in beside the old ones, each under a free name.
+            var there = new DirectoryInfo(target);
+            if (r.Adding && there.Exists && !there.Attributes.HasFlag(FileAttributes.ReparsePoint))
+            {
+                foreach (string from in made) MoveFree(from, Path.Combine(target, Path.GetFileName(from)), folder: false);
+                DeleteStage(r, id);
+                return (target, 0, null);
+            }
             foreach (string junk in Directory.EnumerateFiles(stage).Where(Leftover)) TryDelete(junk);
-            string home = MoveFree(stage, Path.Combine(r.Dir, Clean(listName)), folder: true);
+            string home = MoveFree(stage, target, folder: true);
             try { new DirectoryInfo(home).Attributes &= ~FileAttributes.Hidden; } catch (IOException) { }
             return (home, 0, null);
         }

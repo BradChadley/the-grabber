@@ -72,7 +72,9 @@ public sealed class DownloadItem : Observable
     private string first = "", second = "";
     public string First { get => first; private set => Set(ref first, value); }
     public string Second { get => second; private set => Set(ref second, value); }
-    private bool isActive, isDone, isFailed, isUnsure, firstLoud;
+    private bool isActive, isDone, isFailed, isUnsure, firstLoud, isPaused;
+    /// <summary>Paused: the round button shows Resume (a play mark) instead of Pause (two bars).</summary>
+    public bool IsPaused { get => isPaused; private set => Set(ref isPaused, value); }
     /// <summary>The progress line shows.</summary>
     public bool IsActive { get => isActive; private set => Set(ref isActive, value); }
     public bool IsDone { get => isDone; private set => Set(ref isDone, value); }
@@ -95,6 +97,18 @@ public sealed class DownloadItem : Observable
     private int index, count;
     private string? nowTitle, announced, listName;
     private bool dirty;
+    // A part fetched by the engine through ffmpeg: how far into the part it is, and how fast against playback.
+    private double partAt, partPace;
+    // A part cut here after a whole download: how far the cut is (below 0 while it has not started).
+    private double cutAt = -1;
+    private double speedSum; private int speedCount;
+    private readonly List<string> takenIds = [];
+    /// <summary>The ids of the videos the engine has finished, for remembering what a list has given.</summary>
+    public string[] TakenIds { get { lock (gate) return [.. takenIds]; } }
+    /// <summary>The usual speed while it downloaded, bytes a second (0 when it never said).</summary>
+    public double UsualSpeed { get { lock (gate) return speedCount > 0 ? speedSum / speedCount : 0; } }
+    /// <summary>What a waiting row says instead of "Waiting for its turn" (the engine is being updated for it).</summary>
+    public string? WaitNote;
     public Process? Proc;
     /// <summary>Set before the engine is stopped on purpose, so its exit is not read as a failure.</summary>
     public ItemState? StopFor;
@@ -114,7 +128,7 @@ public sealed class DownloadItem : Observable
             {
                 long done = Long(p[2]), total = Long(p[3]); if (total == 0) total = Long(p[4]);
                 if (p[1] == "finished") { earlier += Math.Max(done, total); fileDone = fileTotal = 0; }
-                else { fileDone = done; fileTotal = total; speed = double.TryParse(p[5], out var s) ? s : 0; }
+                else { fileDone = done; fileTotal = total; speed = double.TryParse(p[5], out var s) ? s : 0; if (speed > 0) { speedSum += speed; speedCount++; } }
                 dirty = true;
             }
         }
@@ -140,19 +154,67 @@ public sealed class DownloadItem : Observable
             string? path = Engine.Unquote(line[Engine.FileMark.Length..]);
             if (path is not null) lock (gate) announced = path;
         }
+        else if (line.StartsWith(Engine.IdMark, StringComparison.Ordinal))
+        {
+            string? id = Engine.Unquote(line[Engine.IdMark.Length..]);
+            if (id is { Length: > 0 }) lock (gate) takenIds.Add(id);
+        }
     }
+
+    /// <summary>
+    /// What ffmpeg says while it fetches a part for the engine ("... time=00:01:12.40 ... speed=1.87x ..."): how far
+    /// into the part it is. It is the only measure there is in that mode; the byte count stays silent.
+    /// </summary>
+    public void FeedErr(string line)
+    {
+        int at = line.IndexOf("time=", StringComparison.Ordinal);
+        if (at < 0 || !line.StartsWith("frame=", StringComparison.Ordinal) && !line.StartsWith("size=", StringComparison.Ordinal)) return;
+        string clock = line[(at + 5)..].Split(' ', 2)[0];
+        if (!TimeSpan.TryParse(clock, System.Globalization.CultureInfo.InvariantCulture, out var time)) return;
+        double pace = 0;
+        int sp = line.IndexOf("speed=", StringComparison.Ordinal);
+        if (sp >= 0) double.TryParse(line[(sp + 6)..].Split('x', 2)[0].Trim(), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out pace);
+        lock (gate) { partAt = time.TotalSeconds; partPace = pace; dirty = true; }
+    }
+
+    /// <summary>The cut of a part after a whole download has reached this share.</summary>
+    public void CutTo(double share) { lock (gate) { cutAt = share; dirty = true; } }
+    public bool Cutting { get { lock (gate) return cutAt >= 0; } }
     private static long Long(string s) => double.TryParse(s, out var d) ? (long)d : 0;
 
     /// <summary>Called on the window's thread: moves what the engine said onto the row.</summary>
     public void Tick()
     {
         if (state != ItemState.Running) return;
-        long done, total, before; double rate; int at, of; string? name;
-        lock (gate) { if (!dirty) return; dirty = false; done = fileDone; total = fileTotal; before = earlier; rate = speed; at = index; of = count; name = nowTitle; }
+        long done, total, before; double rate, into, pace, cut; int at, of; string? name;
+        lock (gate) { if (!dirty) return; dirty = false; done = fileDone; total = fileTotal; before = earlier; rate = speed; at = index; of = count; name = nowTitle; into = partAt; pace = partPace; cut = cutAt; }
         if (of <= 1 && name is { Length: > 0 } && NeedsTitle) { Title = name; NeedsTitle = false; }
         double part;
         long all = Math.Max(Req.ExpectBytes, before + total), have = before + done;
-        if (of > 1)
+        double length = Req.PartLength;
+        // A part downloaded whole and cut here: one line for both, the download first, then the cut.
+        double share = Req.Whole && Req.IsPart ? Math.Clamp(Req.CutShare, 0, 0.9) : 0;
+        if (cut >= 0)
+        {
+            part = (1 - share) + share * cut;
+            Meta = $"{part * 100:0}% · Cutting out the part";
+        }
+        else if (Req.IsPart && !Req.Whole && length > 0 && into > 0)
+        {
+            part = Math.Min(1, into / length);
+            var text = $"{part * 100:0}% · {Words.Clock(into)} of {Words.Clock(length)}";
+            if (pace > 0.05 && length > into) text += " · " + Words.Left((length - into) / pace);
+            Meta = text;
+        }
+        else if (share > 0 && of <= 1 && all > 0)
+        {
+            double got = (double)have / all;
+            part = (1 - share) * got;
+            var text = $"{part * 100:0}% · {Words.Size(have)} of {Words.Size(all)}";
+            if (rate > 0) text += $" · {Words.Size((long)rate)} a second";
+            Meta = text;
+        }
+        else if (of > 1)
         {
             part = (at - 1 + (total > 0 ? (double)done / total : 0)) / of;
             Meta = $"Video {at} of {of} · {name}";
@@ -174,6 +236,7 @@ public sealed class DownloadItem : Observable
         IsActive = state is ItemState.Queued or ItemState.Running or ItemState.Finishing or ItemState.Paused;
         IsDone = state == ItemState.Done; IsFailed = state == ItemState.Failed;
         FirstLoud = state is ItemState.Done or ItemState.Failed or ItemState.Paused;
+        IsPaused = state == ItemState.Paused;
         IsUnsure = state is ItemState.Finishing || (state == ItemState.Running && Fraction <= 0);
         // A whole list ends up as a folder; there is nothing to "play", only to open.
         bool folder = state == ItemState.Done && File is { } path && Directory.Exists(path);
@@ -187,7 +250,7 @@ public sealed class DownloadItem : Observable
         Word = state switch { ItemState.Done => "Done", ItemState.Failed => "Did not work", _ => "" };
         switch (state)
         {
-            case ItemState.Queued: Meta = "Waiting for its turn"; break;
+            case ItemState.Queued: Meta = WaitNote ?? "Waiting for its turn"; break;
             case ItemState.Running: if (Meta.Length == 0 || Meta.StartsWith("Waiting", StringComparison.Ordinal) || Meta.StartsWith("Paused", StringComparison.Ordinal) || Meta.StartsWith("Finishing", StringComparison.Ordinal)) Meta = "Starting"; break;
             case ItemState.Finishing: Meta = "Finishing the file"; break;
             case ItemState.Paused: Meta = Fraction > 0 ? $"Paused at {Fraction * 100:0}%" : "Paused"; break;
@@ -201,7 +264,7 @@ public sealed class DownloadItem : Observable
     /// <summary>More bytes arrived after the row said "finishing" (the sound follows the picture): it is downloading again.</summary>
     public bool Resumed { get { lock (gate) return dirty && (fileTotal > 0 || fileDone > 0); } }
     /// <summary>A fresh try starts its count over; the row keeps showing where it was until the engine reports.</summary>
-    public void ResetProgress() { lock (gate) { fileDone = fileTotal = earlier = 0; speed = 0; dirty = false; announced = null; listName = null; index = count = 0; } }
+    public void ResetProgress() { lock (gate) { fileDone = fileTotal = earlier = 0; speed = 0; dirty = false; announced = null; listName = null; index = count = 0; partAt = partPace = 0; cutAt = -1; speedSum = 0; speedCount = 0; takenIds.Clear(); } }
 }
 
 /// <summary>Sizes, times and dates in plain words.</summary>
@@ -242,6 +305,7 @@ public static class Words
         if (when.Date == now.Date.AddDays(-1)) return "yesterday";
         return when.Year == now.Year ? $"{Months[when.Month - 1]} {when.Day}" : $"{Months[when.Month - 1]} {when.Day}, {when.Year}";
     }
+    public static string Day(DateTime when) => when.Year == DateTime.Now.Year ? $"{Months[when.Month - 1]} {when.Day}" : $"{Months[when.Month - 1]} {when.Day}, {when.Year}";
     public static string Tall(int height) => height switch { >= 4320 => "8K", >= 2160 => "4K", _ => height + "p" };
 }
 
@@ -275,6 +339,14 @@ public sealed class Saved
     public long AppChecked { get; set; }
     /// <summary>Working folders of canceled downloads still to be removed, as "id|folder" (see MainViewModel.Owe).</summary>
     public List<string> Cleanup { get; set; } = [];
+    /// <summary>Lists (by their id) for which only the videos not taken before are wanted.</summary>
+    public List<string> NewOnly { get; set; } = [];
+    /// <summary>How many downloads run at once.</summary>
+    public int AtOnce { get; set; } = 3;
+    /// <summary>The most one download may take of the line ("5M"), or "" for no limit.</summary>
+    public string RateLimit { get; set; } = "";
+    /// <summary>How fast whole downloads have come in lately, bytes a second (0 = not known yet).</summary>
+    public double LineSpeed { get; set; }
     public double Width { get; set; }
     public double Height { get; set; }
     public List<SavedItem> Items { get; set; } = [];
@@ -283,6 +355,44 @@ public sealed class Saved
 [JsonSourceGenerationOptions(WriteIndented = false)]
 [JsonSerializable(typeof(Saved))]
 internal sealed partial class SavedJson : JsonSerializerContext;
+
+/// <summary>
+/// Which videos of each playlist or channel have been taken, one small file per list (video ids, one to a line), so
+/// "Only the new ones" can leave out what is already there. The ids are written only once a download was delivered.
+/// </summary>
+public static class Lists
+{
+    private static readonly string Dir = Path.Combine(Engine.DataDir, "lists");
+    private static string FileFor(string listId)
+    {
+        var bad = Path.GetInvalidFileNameChars();
+        string safe = new string(listId.Select(c => Array.IndexOf(bad, c) >= 0 ? '_' : c).ToArray());
+        return Path.Combine(Dir, (safe.Length > 120 ? safe[..120] : safe) + ".txt");
+    }
+
+    public static HashSet<string> Taken(string? listId)
+    {
+        var ids = new HashSet<string>(StringComparer.Ordinal);
+        if (string.IsNullOrEmpty(listId) || Store.Off) return ids;
+        try { foreach (string line in System.IO.File.ReadLines(FileFor(listId))) if (line.Trim() is { Length: > 0 } id) ids.Add(id); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+        return ids;
+    }
+
+    public static void Add(string? listId, IEnumerable<string> ids)
+    {
+        if (string.IsNullOrEmpty(listId) || Store.Off) return;
+        try
+        {
+            var have = Taken(listId);
+            var fresh = ids.Where(id => id.Length > 0 && have.Add(id)).ToList();
+            if (fresh.Count == 0) return;
+            Directory.CreateDirectory(Dir);
+            System.IO.File.AppendAllLines(FileFor(listId), fresh);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+    }
+}
 
 public static class Store
 {

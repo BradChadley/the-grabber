@@ -179,6 +179,31 @@ public partial class MainWindow : Window
         }
         menu.ShowAt(anchor);
     }
+    private void TryAllClick(object? sender, RoutedEventArgs e) => vm.TryAllAgain();
+    private void AtOnceClick(object? sender, RoutedEventArgs e)
+    {
+        if (sender is not Control anchor) return;
+        var menu = new MenuFlyout { Placement = PlacementMode.BottomEdgeAlignedRight };
+        foreach (int count in MainViewModel.AtOnceOptions)
+        {
+            var entry = new MenuItem { Header = count == 1 ? "One at a time" : $"{count} at a time" };
+            entry.Click += (_, _) => vm.SetAtOnce(count);
+            menu.Items.Add(entry);
+        }
+        menu.ShowAt(anchor);
+    }
+    private void RateClick(object? sender, RoutedEventArgs e)
+    {
+        if (sender is not Control anchor) return;
+        var menu = new MenuFlyout { Placement = PlacementMode.BottomEdgeAlignedRight };
+        foreach (var (label, value) in MainViewModel.RateOptions)
+        {
+            var entry = new MenuItem { Header = label };
+            entry.Click += (_, _) => vm.SetRate(value);
+            menu.Items.Add(entry);
+        }
+        menu.ShowAt(anchor);
+    }
     private void DownloadClick(object? sender, RoutedEventArgs e) { vm.Download(); Scroller.Offset = default; }
     private void OlderClick(object? sender, RoutedEventArgs e) => vm.ShowOlder();
     private void FirstClick(object? sender, RoutedEventArgs e) { if ((sender as Control)?.DataContext is DownloadItem item) vm.First(item); }
@@ -291,7 +316,14 @@ internal static class Demo
         if (Environment.GetEnvironmentVariable("GRAB_TYPE") is { Length: > 0 } type && Array.IndexOf(vm.TypeOptions, vm.TypeOptions.FirstOrDefault(o => o.Contains(type, StringComparison.OrdinalIgnoreCase))) is >= 0 and var option) { vm.SetType(option); Note($"type {vm.TypeText}"); }
         if (Environment.GetEnvironmentVariable("GRAB_PICK") is { Length: > 0 } pick && vm.Choices.FirstOrDefault(c => c.Label == pick) is { } choice) vm.Pick(choice);
         Note($"chosen | {string.Join(", ", vm.Choices.Select(c => (c.IsOn ? "*" : "") + c.Label + " " + c.Sub))} | {vm.GoNote}");
-        if (Environment.GetEnvironmentVariable("GRAB_TRIM") is { Length: > 0 }) { vm.TrimLo = 0.25; vm.TrimHi = 0.75; }
+        // GRAB_TRIM=1 takes the middle half; "0.4,0.45" takes that share of the video.
+        if (Environment.GetEnvironmentVariable("GRAB_TRIM") is { Length: > 0 } trim)
+        {
+            var span = trim.Contains(',') ? trim.Split(',').Select(x => double.Parse(x, System.Globalization.CultureInfo.InvariantCulture)).ToArray() : [0.25, 0.75];
+            vm.TrimLo = span[0]; vm.TrimHi = span[1];
+        }
+        // GRAB_NEWONLY=1: switch on "Only new ones" for this list, as a person would.
+        if (Environment.GetEnvironmentVariable("GRAB_NEWONLY") is { Length: > 0 }) { Note($"new | can {vm.CanNewOnly} | {vm.NewText} | {vm.Detail}"); vm.NewOnly = true; Note($"only new | {vm.PickText} | {vm.GoNote}"); }
         // GRAB_ITEMS=1,3: of a playlist, take only those videos (the way a person would untick the rest).
         if (Environment.GetEnvironmentVariable("GRAB_ITEMS") is { Length: > 0 } items && vm.Entries.Count > 0)
         {
@@ -301,19 +333,26 @@ internal static class Demo
             Note($"picked {vm.PickText} | {vm.GoNote}");
             await Task.Delay(700); Snap("picked");
         }
+        // GRAB_ATONCE=1, GRAB_RATE=2M: the two Settings rows, as a person would set them.
+        if (Environment.GetEnvironmentVariable("GRAB_ATONCE") is { Length: > 0 } atOnce) { vm.SetAtOnce(int.Parse(atOnce)); Note($"at once | {vm.AtOnceText}"); }
+        if (Environment.GetEnvironmentVariable("GRAB_RATE") is { Length: > 0 } rate) { vm.SetRate(rate); Note($"speed limit | {vm.RateText}"); }
         vm.Download(); watch.Restart();
         bool first = true, snapped = false;
+        var every = System.Diagnostics.Stopwatch.StartNew();
+        string said = "";
         string Folder() => string.Join(", ", Directory.EnumerateFileSystemEntries(vm.SaveDir).Select(e => Directory.Exists(e) ? $"{Path.GetFileName(e)}\\ ({Directory.EnumerateFiles(e).Count()} files, {Directory.EnumerateFiles(e).Sum(f => new FileInfo(f).Length) >> 20} MB)" : Path.GetFileName(e)).DefaultIfEmpty("nothing"));
         while (vm.Items.Any(i => i.State is not (ItemState.Done or ItemState.Failed)) && watch.Elapsed < TimeSpan.FromSeconds(600))
         {
             await Task.Delay(25);
+            // What the rows say, every few seconds while it changes: the progress a person would see.
+            if (every.ElapsedMilliseconds > 4000 && string.Join(" || ", vm.Items.Select(i => i.Meta)) is var now && now != said) { every.Restart(); said = now; Note($"  {watch.ElapsedMilliseconds / 1000} s | {now}"); }
             if (first && vm.Items.Any(i => i.Fraction > 0)) { first = false; Note($"first bytes {watch.ElapsedMilliseconds} ms | {vm.Items[0].Meta}"); }
             if (!snapped && vm.Items.Any(i => i.Fraction > 0.3)) { snapped = true; Snap("going"); }
             // GRAB_ACT=pause: pause a third of the way in, wait, resume. GRAB_ACT=cancel: cancel there and list what is left behind.
-            if (act is not null && vm.Items.FirstOrDefault(i => i.Fraction > 0.3 && i.State == ItemState.Running) is { } target)
+            if (act is not null && vm.Items.FirstOrDefault(i => (act == "pausecut" ? i.Cutting && i.Fraction > 0.75 : i.Fraction > 0.3) && i.State == ItemState.Running) is { } target)
             {
                 string what = act; act = null;
-                if (what == "pause")
+                if (what is "pause" or "pausecut")
                 {
                     vm.First(target);
                     while (target.State != ItemState.Paused && watch.Elapsed < TimeSpan.FromSeconds(60)) await Task.Delay(25);
@@ -347,6 +386,16 @@ internal static class Demo
             }
         }
         foreach (var item in vm.Items) Note($"{item.State} {watch.ElapsedMilliseconds} ms | {item.Title} | {item.Word}{item.Meta} | {item.File}");
+        // GRAB_ACT=tryall: with more than one failed, press "Try all again" and see them all go back and end again.
+        if (act == "tryall")
+        {
+            Note($"try all shown {vm.HasManyFailed}");
+            await Task.Delay(800); Snap("failed");
+            vm.TryAllAgain();
+            Note("after the press: " + string.Join(", ", vm.Items.Select(i => i.State + " " + i.Meta)));
+            while (vm.Items.Any(i => i.State is not (ItemState.Done or ItemState.Failed)) && watch.Elapsed < TimeSpan.FromSeconds(600)) await Task.Delay(25);
+            foreach (var item in vm.Items) Note($"again {item.State} {watch.ElapsedMilliseconds} ms | {item.Title} | {item.Word}{item.Meta}");
+        }
         await Task.Delay(800); Snap("done");
         window.Close();
     }
@@ -412,6 +461,7 @@ internal static class Demo
             var list = new VideoInfo { Url = "https://www.youtube.com/playlist?list=k3Xample", Title = "Cabin build, the whole series", By = "Northline Outdoors", Site = "Youtube", IsPlaylist = true, Count = 9 };
             string[] names = ["Picking the spot", "Clearing and leveling", "Footings and the floor", "Raising the walls", "The roof goes on", "Windows and the door", "Wiring by lamplight", "The stove", "First night"];
             for (int i = 0; i < names.Length; i++) list.Entries.Add(("id" + i, names[i], 600 + i * 137));
+            list.ListId = "Youtube-k3Xample";
             vm.LinkText = list.Url; vm.Show(list, null);
             vm.Picking = true; vm.Toggle(vm.Entries[2]); vm.Toggle(vm.Entries[6]);
         }

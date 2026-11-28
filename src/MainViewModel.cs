@@ -7,7 +7,8 @@ namespace Grabber;
 
 public sealed class MainViewModel : Observable
 {
-    private const int AtOnce = 3, Keep = 200, FirstShown = 25;
+    private const int Keep = 200, FirstShown = 25;
+    private int AtOnce => Math.Clamp(saved.AtOnce, 1, 6);
     private readonly Saved saved;
     /// <summary>The cleanups a past session left owing. Only these are paid at start; one owed since then belongs to its undo entry.</summary>
     private readonly string[] owedAtStart;
@@ -36,6 +37,7 @@ public sealed class MainViewModel : Observable
         saveDir = saved.SaveDir is { Length: > 0 } dir && Directory.Exists(dir) ? dir : Environment.GetFolderPath(Environment.SpecialFolder.MyVideos);
         subs = saved.Subs; sponsors = saved.Sponsors;
         Engine.SignIn = saved.SignIn;
+        Engine.RateLimit = saved.RateLimit;
         // Made stopped: each runs only while it has something to do, so an idle window does no work at all.
         clock = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(250) };
         clock.Tick += (_, _) => Tick();
@@ -243,12 +245,47 @@ public sealed class MainViewModel : Observable
             Show(read, picture);
         }
         catch (OperationCanceledException) { Engine.TryDelete(read?.InfoFile); picture?.Dispose(); }
-        catch (EngineException e) { if (reading == cts) Fail(e.Message); }
+        catch (EngineException e)
+        {
+            if (reading == cts && await ReadAgainNewer(e, cts)) return;
+            if (reading == cts) Fail(e.Message);
+        }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
         {
             if (reading == cts) Fail(e is System.ComponentModel.Win32Exception ? "The download engine would not start." : "The Grabber could not write to its own folder: " + Engine.CacheDir);
         }
         finally { if (reading == cts) reading = null; }   // a read that has ended is not "a read in flight"
+    }
+
+    private string readingText = "Reading the link";
+    public string ReadingText { get => readingText; private set => Set(ref readingText, value); }
+    /// <summary>The text whose read already had its one more try with a newer engine.</summary>
+    private string? readAgain;
+
+    /// <summary>
+    /// A read that failed in a way a newer yt-dlp might fix (sites change, and an old engine is usually the first thing
+    /// to break) is tried once more after the engine is brought up to date, as a download is. Only when nothing else
+    /// is running, since the engine cannot be replaced while it works. True when the read was started again.
+    /// </summary>
+    private async Task<bool> ReadAgainNewer(EngineException e, CancellationTokenSource cts)
+    {
+        string text = linkText;
+        if (readAgain == text || !Engine.MaybeEngine(e.Raw ?? e.Message) || working.Count > 0 || updating || engineBusy || Demo.On) return false;
+        readAgain = text;
+        engineBusy = true;
+        try
+        {
+            string? have = await Engine.VersionAsync(), newest = await Engine.LatestVersionAsync();
+            if (newest is null || (have == newest && Engine.OwnsYtDlp) || reading != cts || working.Count > 0) return false;
+            ReadingText = "Updating the engine, then reading again";
+            await Engine.InstallAsync(); Checked(); Engine.LookAgain();
+        }
+        catch (Exception x) when (x is EngineException or IOException or HttpRequestException or OperationCanceledException or System.ComponentModel.Win32Exception or UnauthorizedAccessException or InvalidDataException) { return false; }
+        finally { engineBusy = false; ReadingText = "Reading the link"; }
+        if (reading != cts || linkText != text) return true;   // the box changed meanwhile: that text has its own read
+        reading = null;
+        ReadLink();
+        return true;
     }
 
     private void Fail(string message, bool canGet = false) { IsReading = false; Error = message; CanGet = canGet; HasError = true; }
@@ -297,6 +334,13 @@ public sealed class MainViewModel : Observable
 
         Entries.Clear(); Picking = false;
         for (int i = 0; i < read.Entries.Count; i++) Entries.Add(new Entry { Number = i + 1, Id = read.Entries[i].Id, Title = read.Entries[i].Title, Length = read.Entries[i].Duration > 0 ? Words.Clock(read.Entries[i].Duration) : "" });
+        // What this list has given before: the new ones are counted from the list just read, against a small file of ids.
+        taken = read.IsPlaylist ? Lists.Taken(read.ListId) : [];
+        Fresh = Entries.Count(e => !taken.Contains(e.Id));
+        if (taken.Count > 0 && Entries.Count > 0) Detail += Fresh == 0 ? " · none new" : $" · {Fresh} new";
+        newOnly = read.ListId is { } list && Entries.Count > 0 && saved.NewOnly.Contains(list);
+        if (newOnly) foreach (var e in Entries) e.IsOn = !taken.Contains(e.Id);
+        Raise(nameof(NewOnly)); Raise(nameof(CanNewOnly)); Raise(nameof(NewText));
         Raise(nameof(CanPick)); Raise(nameof(PickText));
 
         Choices.Clear();
@@ -327,6 +371,28 @@ public sealed class MainViewModel : Observable
     // ---- picking videos of a playlist ---------------------------------------------------------------------------
 
     public bool CanPick => Entries.Count > 1;
+
+    // ---- only the new ones ---------------------------------------------------------------------------------------
+
+    private HashSet<string> taken = [];
+    private bool newOnly;
+    /// <summary>How many videos of the list just read have not been taken before.</summary>
+    public int Fresh { get; private set; }
+    public bool CanNewOnly => Entries.Count > 0 && info?.ListId is not null;
+    public string NewText => taken.Count == 0 ? "Nothing taken from this list yet" : Fresh == 0 ? "None new since last time" : Fresh == Entries.Count ? $"All {Fresh} are new" : $"{Fresh} new of {Entries.Count}";
+    /// <summary>Take only the videos of this list that were not taken before. Remembered for each list.</summary>
+    public bool NewOnly
+    {
+        get => newOnly;
+        set
+        {
+            if (!Set(ref newOnly, value) || info?.ListId is not { } list) return;
+            saved.NewOnly.Remove(list);
+            if (value) saved.NewOnly.Add(list);
+            foreach (var e in Entries) e.IsOn = !value || !taken.Contains(e.Id);
+            Raise(nameof(PickText)); Sizes(); SaveSoon();
+        }
+    }
     private bool picking;
     public bool Picking { get => picking; set { if (Set(ref picking, value)) Raise(nameof(PickLink)); } }
     public string PickLink => picking ? "Done choosing" : "Choose";
@@ -394,6 +460,7 @@ public sealed class MainViewModel : Observable
         if (on is null) return;
         string sound = on.Height == 0 ? "sound only" : "always with sound";
         int videos = Entries.Count > 0 ? Picked : info.Count;
+        if (Entries.Count > 0 && videos == 0) { GoNote = newOnly && Fresh == 0 ? "Nothing new in this list" : "No videos chosen"; return; }
         string lead = info.Batch is { } batch ? $"{batch.Length} downloads" : info.IsPlaylist && videos > 0 ? (videos == 1 ? "1 video" : $"{videos} videos") : on.Bytes > 0 ? "About " + Words.Size(on.Bytes) : "";
         GoNote = lead.Length > 0 ? $"{lead}, {sound}" : char.ToUpperInvariant(sound[0]) + sound[1..];
     }
@@ -426,7 +493,9 @@ public sealed class MainViewModel : Observable
                 Subs = subs && ShowSubs, Sponsors = sponsors && canSponsors, Playlist = read.IsPlaylist,
                 Start = Trimmed ? trimLo * read.Duration : 0, End = Trimmed && trimHi < 0.9995 ? trimHi * read.Duration : 0,
                 ExpectBytes = choice.Bytes, Items = PickedItems(), Ids = PickedItems() is null ? null : Entries.Where(e => e.IsOn).Select(e => e.Id).ToArray(), SignIn = read.SignIn,
+                Length = read.Duration, Tall = TallFor(choice.Height), ListId = read.ListId, Adding = newOnly && read.IsPlaylist,
             };
+            if (req.IsPart) (req.Whole, req.CutShare) = PartPlan(req, choice.Bytes, read);
             var item = new DownloadItem { Req = req, Label = choice.Label.StartsWith("Best", StringComparison.Ordinal) ? "Best" : choice.Label, Title = read.Batch is null ? read.Title : Short(url), NeedsTitle = read.Batch is not null, Thumb = read.Batch is null ? Thumb : null };
             item.State = ItemState.Queued;
             Add(item);
@@ -439,6 +508,31 @@ public sealed class MainViewModel : Observable
         Pump(); SaveSoon();
     }
 
+    /// <summary>The tallest picture the site has at or under the size asked for.</summary>
+    private int TallFor(int height) => height == 0 || info is null ? 0 : info.Video.Where(v => v.Height <= height).Select(v => v.Height).DefaultIfEmpty(0).Max();
+
+    /// <summary>
+    /// How a part is best taken. YouTube hands a part out at under twice playback speed (measured 1.86x, the same
+    /// whether it is copied or made anew), so five minutes of it take nearly three minutes, while the whole video comes
+    /// at the line's full speed (seven seconds for the whole ten minutes of the test video). So the whole video is
+    /// downloaded and the part cut here whenever that is expected to be quicker, counting the cut: making an MP4's
+    /// picture anew runs about ten times playback speed at 720p (28 s for five minutes) and slower as it grows. Other
+    /// sites hand out parts at full speed, so there the engine fetches only the part, as before. Returns whether to take
+    /// it whole, and what share of the wait the cut is expected to be.
+    /// </summary>
+    private (bool Whole, double CutShare) PartPlan(Request req, long partBytes, VideoInfo read)
+    {
+        double length = req.PartLength;
+        if (length <= 0 || read.Duration <= 0 || !read.Site.Contains("youtube", StringComparison.OrdinalIgnoreCase)) return (false, 0);
+        double line = saved.LineSpeed > 1e5 ? saved.LineSpeed : 4e6;   // 4 MB a second until a download has measured the line
+        long whole = (long)(partBytes / Math.Max(0.001, length / read.Duration));
+        double fetch = whole > 0 ? whole / line : read.Duration / 20;
+        bool make = req.Height > 0 && req.Type == "mp4";
+        double cut = make ? length * 0.1 * Math.Max(0.3, req.Tall * (double)req.Tall / (720.0 * 720.0)) : 1;
+        bool better = fetch + cut < length / 1.8;
+        return (better, better ? cut / (fetch + cut) : 0);
+    }
+
     private void Add(DownloadItem item)
     {
         Items.Insert(0, item);
@@ -449,7 +543,10 @@ public sealed class MainViewModel : Observable
 
     private void Pump()
     {
+        Raise(nameof(HasManyFailed));
         if (Demo.On || closing) return;   // pictures of the app never start the engine
+        // While the engine is being replaced nothing new starts: the swap needs every engine stopped.
+        if (updating) { if (working.Count > 0) clock.Start(); else clock.Stop(); return; }
         // Oldest waiting first.
         for (int i = Items.Count - 1; i >= 0 && working.Count < AtOnce; i--)
             if (Items[i] is { State: ItemState.Queued, Gone: false } next && !working.Contains(next)) _ = Run(next);
@@ -459,8 +556,10 @@ public sealed class MainViewModel : Observable
     private async Task Run(DownloadItem item)
     {
         working.Add(item);
-        item.StopFor = null; item.ResetProgress();
+        item.StopFor = null; item.ResetProgress(); item.WaitNote = null;
         item.State = ItemState.Running;
+        // A part the engine fetches through ffmpeg reports only through ffmpeg's own lines.
+        bool part = item.Req.IsPart && !item.Req.Whole;
         string? error = null; int code = -1; bool done = false;
         try
         {
@@ -481,7 +580,9 @@ public sealed class MainViewModel : Observable
                             var errors = Task.Run(async () =>
                             {
                                 while (await p.StandardError.ReadLineAsync() is { } l)
-                                    if (l.StartsWith("ERROR", StringComparison.Ordinal)) { err = l; if (wants is null && Engine.WantsSignIn(l)) wants = l; }
+                                    // An engine too old for the arguments it is given says so in its own words ("yt-dlp: error: no such option").
+                                    if (l.StartsWith("ERROR", StringComparison.Ordinal) || l.StartsWith("yt-dlp: error:", StringComparison.Ordinal)) { err = l; if (wants is null && Engine.WantsSignIn(l)) wants = l; }
+                                    else if (part) item.FeedErr(l);
                             });
                             while (await p.StandardOutput.ReadLineAsync() is { } line) item.Feed(line);
                             await errors; await p.WaitForExitAsync();
@@ -501,12 +602,23 @@ public sealed class MainViewModel : Observable
                 if (!useInfo || !Engine.LooksStale(said)) break;
                 useInfo = false; error = null; item.ResetProgress();
             }
+            // A part taken whole is cut here, in its working folder, before anything is made visible.
+            if (code == 0 && item.StopFor is null && !item.Gone && item.Req.IsPart && item.Req.Whole && await Task.Run(() => Made(item, stage)) is { } whole)
+            {
+                item.CutTo(0);
+                await Engine.CutAsync(item.Req, stage, whole, p => item.Proc = p, item.CutTo);
+            }
             if (code == 0 && item.StopFor is null && !item.Gone)
             {
                 string? announced = item.Announced, list = item.IsList || item.Req.Playlist ? item.ListName ?? item.Title : null;
                 // Cancel is honored up to the moment the files are made visible; from there the delivery is carried through.
                 var (file, bytes, problem) = await Task.Run(() => Engine.Deliver(item.Req, item.Id, announced, list, () => item.Gone));
-                if (problem is null) { item.File = file; item.Bytes = bytes; done = true; }
+                if (problem is null)
+                {
+                    item.File = file; item.Bytes = bytes; done = true;
+                    if (item.Req.ListId is { } listId) { string[] ids = item.TakenIds; await Task.Run(() => Lists.Add(listId, ids)); }
+                    Learn(item);
+                }
                 // Nothing made and nothing announced, for a link that was queued unread: it was turned away as a plain file.
                 else error = item.NeedsTitle && announced is null && item.Announced is null && !item.IsList ? Engine.NotMediaText : problem;
             }
@@ -528,7 +640,17 @@ public sealed class MainViewModel : Observable
             Engine.TryDelete(item.Req.InfoFile); item.Req.InfoFile = null;
         }
         else if (item.StopFor == ItemState.Paused || closing) item.State = ItemState.Paused;
-        else { item.Error = error is not null && error.StartsWith("ERROR", StringComparison.Ordinal) ? Engine.Plain(error) : error ?? Engine.Plain(null); item.State = ItemState.Failed; }
+        else if (!item.Req.Retried && !closing && Engine.MaybeEngine(error ?? Engine.Plain(null)))
+        {
+            // It may be the engine: sites change and an older yt-dlp stops working with them. It is brought up to date
+            // and the download tried once more, by itself. Only once: a second failure stands.
+            item.Req.Retried = true;
+            retrying.Add((item, error));
+            item.WaitNote = "Updating the engine, then trying again"; item.Error = null;
+            item.State = ItemState.Queued;
+            _ = UpdateThenRetry();
+        }
+        else Fail(item, error);
         if (closing) return;
         Pump(); SaveSoon();
         Report();
@@ -536,6 +658,87 @@ public sealed class MainViewModel : Observable
         // One quiet word when the work is all in: said for the last thing to end, not for each of a batch.
         if (working.Count == 0 && !item.Gone && item.State is ItemState.Done or ItemState.Failed && !item.Gone)
             Ended?.Invoke(item.State == ItemState.Done ? "Download finished" : "A download did not work", item.Title);
+    }
+
+    private static void Fail(DownloadItem item, string? error)
+    {
+        item.WaitNote = null;
+        item.Error = error is null ? Engine.Plain(null)
+            : error.StartsWith("ERROR", StringComparison.Ordinal) ? Engine.Plain(error)
+            : error.StartsWith("yt-dlp: error:", StringComparison.Ordinal) ? "The download engine is too old for this. Update it in Settings." : error;
+        item.State = ItemState.Failed;
+    }
+
+    /// <summary>The file a whole download made in its working folder: the one the engine named, else the largest there.</summary>
+    private static string? Made(DownloadItem item, string stage)
+    {
+        if (item.Announced is { } said && File.Exists(said)) return said;
+        try
+        {
+            return Directory.EnumerateFiles(stage).Where(f => !f.EndsWith(".part", StringComparison.OrdinalIgnoreCase) && !f.EndsWith(".ytdl", StringComparison.OrdinalIgnoreCase) && !Path.GetFileName(f).StartsWith('.'))
+                .OrderByDescending(f => new FileInfo(f).Length).FirstOrDefault();
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return null; }
+    }
+
+    /// <summary>A whole download that went at the line's own pace teaches how fast the line is, for planning parts.</summary>
+    private void Learn(DownloadItem item)
+    {
+        if (Engine.RateLimit.Length > 0 || (item.Req.IsPart && !item.Req.Whole) || item.UsualSpeed is not (> 1e5 and var speed)) return;
+        saved.LineSpeed = saved.LineSpeed > 0 ? saved.LineSpeed * 0.7 + speed * 0.3 : speed;
+    }
+
+    // ---- one more try with a newer engine --------------------------------------------------------------------------
+
+    private readonly List<(DownloadItem Item, string? Error)> retrying = [];
+    private bool updating;
+
+    /// <summary>
+    /// Looks for a newer yt-dlp for the downloads that failed in a way a newer one might fix. With none newer they fail
+    /// as they would have. With one, nothing new starts, the downloads still going finish, the engine is replaced, and
+    /// those downloads go back in the queue for their one more try.
+    /// </summary>
+    private async Task UpdateThenRetry()
+    {
+        if (updating) return;
+        updating = true;
+        bool newer = false;
+        try
+        {
+            string? have = await Engine.VersionAsync(), newest = await Engine.LatestVersionAsync();
+            newer = newest is not null && (have != newest || !Engine.OwnsYtDlp);
+            if (newer)
+            {
+                while ((working.Count > 0 || reading is not null || engineBusy) && !closing) await Task.Delay(400);
+                if (closing) return;
+                engineBusy = true;
+                try { await Engine.InstallAsync(); Checked(); } finally { engineBusy = false; }
+                Engine.LookAgain();
+            }
+        }
+        catch (Exception e) when (e is EngineException or IOException or HttpRequestException or OperationCanceledException or System.ComponentModel.Win32Exception or UnauthorizedAccessException or InvalidDataException) { newer = false; }
+        finally
+        {
+            updating = false;
+            foreach (var (item, error) in retrying.ToArray())
+            {
+                if (item.State != ItemState.Queued) continue;   // paused or canceled while it waited
+                if (newer && !item.Gone) { item.WaitNote = null; item.State = ItemState.Queued; }
+                else Fail(item, error);
+            }
+            retrying.Clear();
+            if (!closing) { Pump(); SaveSoon(); }
+        }
+    }
+
+    // ---- many failed -----------------------------------------------------------------------------------------------
+
+    public bool HasManyFailed => Items.Count(i => i.State == ItemState.Failed && !i.Gone) > 1;
+    /// <summary>Every row that did not work goes back in the queue, oldest first.</summary>
+    public void TryAllAgain()
+    {
+        foreach (var item in Items.Where(i => i.State == ItemState.Failed && !i.Gone).ToArray()) { item.Error = null; item.Req.Retried = false; item.State = ItemState.Queued; }
+        Pump(); SaveSoon();
     }
 
     private double share = -1;
@@ -555,12 +758,12 @@ public sealed class MainViewModel : Observable
         Report();
         foreach (var item in working)
         {
-            if (item.State == ItemState.Finishing && item.Resumed) item.State = ItemState.Running;
+            if (item.State == ItemState.Finishing && (item.Resumed || item.Cutting)) item.State = ItemState.Running;
             if (item.State != ItemState.Running) continue;
             item.Tick();
             // Between the picture and the sound the engine is briefly idle too. "Finishing" is said only when the
             // download is nearly whole, or the quiet has lasted (a second and a half) when there is no measure.
-            item.Quiet = item.AllDownloaded && !item.IsList && !item.Req.Playlist ? item.Quiet + 1 : 0;
+            item.Quiet = item.AllDownloaded && !item.IsList && !item.Req.Playlist && !item.Cutting ? item.Quiet + 1 : 0;
             if (item.Quiet > 0 && (item.Fraction > 0.97 || item.Quiet >= 6)) { item.Quiet = 0; item.State = ItemState.Finishing; }
         }
     }
@@ -572,7 +775,7 @@ public sealed class MainViewModel : Observable
         switch (item.State)
         {
             case ItemState.Done: Open(item.File, select: false); break;
-            case ItemState.Failed: item.Error = null; item.State = ItemState.Queued; Pump(); break;
+            case ItemState.Failed: item.Error = null; item.Req.Retried = false; item.State = ItemState.Queued; Pump(); break;
             case ItemState.Paused: if (!working.Contains(item)) { item.State = ItemState.Queued; Pump(); } break;
             default:
                 item.StopFor = ItemState.Paused;
@@ -763,7 +966,7 @@ public sealed class MainViewModel : Observable
         });
     }
 
-    internal void DemoEngine() => EngineText = "yt-dlp 2026.11.23, the newest";
+    internal void DemoEngine() { EngineText = "yt-dlp 2026.11.23, the newest"; HelpersText = "deno 2.9.8 · ffmpeg 9.0.2 (yours)"; }
 
     /// <summary>Made-up rows for pictures of the app.</summary>
     internal void DemoRows()
@@ -773,12 +976,14 @@ public sealed class MainViewModel : Observable
         going.Feed(Engine.ProgressMark + "downloading|139460608|531628032|NA|7130316");
         going.Tick();
         Share = going.Fraction;
-        foreach (var (name, label, bytes, days, state) in new[] { ("Lo-fi mix for late work", "Audio only", 61L << 20, 1, ItemState.Done), ("Clip from a post on X", "720p", 9L << 20, 9, ItemState.Done), ("A talk that was taken down", "1080p", 0L, 10, ItemState.Failed) })
+        foreach (var (name, label, bytes, days, state) in new[] { ("Lo-fi mix for late work", "Audio only", 61L << 20, 1, ItemState.Done), ("Clip from a post on X", "720p", 9L << 20, 9, ItemState.Done), ("A talk that was taken down", "1080p", 0L, 10, ItemState.Failed), ("Live set, last summer", "Best", 0L, 12, ItemState.Failed) })
         {
             var row = new DownloadItem { Title = name, Label = label, Bytes = bytes, When = DateTime.Now.AddDays(-days), Shown = true, Error = "This video is not available." };
             row.State = state; Items.Add(row);
         }
-        ListChanged();
+        var held = new DownloadItem { Title = "Night drive, city lights, no talking", Label = "1080p", Shown = true, Fraction = 0.42 };
+        held.State = ItemState.Paused; Items.Insert(1, held);
+        ListChanged(); Raise(nameof(HasManyFailed));
     }
 
     // ---- settings -----------------------------------------------------------------------------------------------
@@ -786,12 +991,22 @@ public sealed class MainViewModel : Observable
     private string engineText = "Checking";
     public string EngineText { get => engineText; private set => Set(ref engineText, value); }
     private bool engineBusy;
+    private string helpersText = "Checking";
+    /// <summary>deno and ffmpeg, the engine's two helpers, with their versions.</summary>
+    public string HelpersText { get => helpersText; private set => Set(ref helpersText, value); }
     public async Task ReadEngine()
     {
         if (engineBusy) return;
+        _ = ReadHelpers();
         if (Engine.YtDlp is null) { EngineText = "yt-dlp is not on this PC"; return; }
         try { EngineText = await Engine.VersionAsync() is { } version ? "yt-dlp " + version : "yt-dlp would not answer"; }
         catch (Exception e) when (e is EngineException or IOException or System.ComponentModel.Win32Exception) { EngineText = "yt-dlp would not start"; }
+    }
+    private async Task ReadHelpers()
+    {
+        string? deno = Engine.HasDeno ? await Engine.DenoVersionAsync() : null, ffmpeg = Engine.HasFfmpeg ? await Engine.FfmpegVersionAsync() : null;
+        string Say(string name, string? version, bool has, bool own) => !has ? name + " missing" : name + " " + (version ?? "") + (own ? "" : " (yours)");
+        HelpersText = Say("deno", deno, Engine.HasDeno, Engine.OwnsDeno) + " · " + Say("ffmpeg", ffmpeg, Engine.HasFfmpeg, Engine.OwnsFfmpeg);
     }
 
     /// <summary>Brings yt-dlp up to its makers' newest. Returns what happened in a few words, or null when it could not look.</summary>
@@ -802,22 +1017,43 @@ public sealed class MainViewModel : Observable
             string? have = await Engine.VersionAsync(), newest = await Engine.LatestVersionAsync();
             if (newest is null) return null;
             // A copy found elsewhere on the PC is left alone: the app fetches its own and uses that from then on.
+            bool quiet = working.Count == 0 && reading is null && !updating;
+            // The helpers too, when they are the app's own and nothing is running (a running engine holds them open).
+            if (quiet) await FreshenHelpers();
             if (have == newest && Engine.OwnsYtDlp) { Checked(); return "the newest"; }
             // The engine cannot be replaced while it runs. Today's look is not counted as done, so it comes round
             // again the moment the last download ends.
-            if (working.Count > 0 || reading is not null) return "a newer one goes in when downloads are done";
+            if (!quiet) return "a newer one goes in when downloads are done";
             await Engine.InstallAsync();
             Checked();
             return "just updated";
         }
         catch (Exception e) when (e is EngineException or IOException or HttpRequestException or OperationCanceledException or System.ComponentModel.Win32Exception or UnauthorizedAccessException or InvalidDataException) { return null; }
     }
+    /// <summary>
+    /// deno is replaced when its makers have a newer one; ffmpeg (170 MB, rebuilt daily by yt-dlp's makers) only once
+    /// the app's copy is a month old. A deno or ffmpeg the user put on the PC is theirs and is left as it is. A failure
+    /// here leaves the old one working and is tried again at the next look.
+    /// </summary>
+    private async Task FreshenHelpers()
+    {
+        try
+        {
+            if (Engine.OwnsDeno && await Engine.LatestDenoAsync() is { } newest && await Engine.DenoVersionAsync() is { } have && have != newest
+                && working.Count == 0 && reading is null && !updating)
+                await Engine.InstallDenoAsync(null);
+        }
+        catch (Exception e) when (e is HttpRequestException or IOException or OperationCanceledException or UnauthorizedAccessException or InvalidDataException) { }
+        try { if (Engine.FfmpegOld && working.Count == 0 && reading is null && !updating) await Engine.InstallFfmpegAsync(null); }
+        catch (Exception e) when (e is HttpRequestException or IOException or OperationCanceledException or UnauthorizedAccessException or InvalidDataException) { }
+    }
+
     private void Checked() { saved.EngineChecked = DateTimeOffset.UtcNow.ToUnixTimeSeconds(); SaveSoon(); }
 
     public async Task UpdateEngine()
     {
         if (engineBusy) return;
-        engineBusy = true; EngineText = "Looking for a newer yt-dlp";
+        engineBusy = true; EngineText = "Looking for newer versions";
         string? result = await Freshen();
         engineBusy = false;
         if (result is null) { EngineText = "Could not look for an update"; return; }
@@ -894,6 +1130,15 @@ public sealed class MainViewModel : Observable
         if (DateTimeOffset.UtcNow.ToUnixTimeSeconds() - saved.AppChecked < 24 * 3600) return;
         await UpdateApp(quiet: true);
     }
+
+    // How many at once, and how fast each may go.
+    public string AtOnceText => AtOnce == 1 ? "One at a time" : $"{AtOnce} at a time";
+    public static readonly int[] AtOnceOptions = [1, 2, 3, 4, 5, 6];
+    public void SetAtOnce(int count) { saved.AtOnce = Math.Clamp(count, 1, 6); Raise(nameof(AtOnceText)); SaveSoon(); Pump(); }
+    public static readonly (string Label, string Value)[] RateOptions = [("No limit", ""), ("1 MB a second", "1M"), ("2 MB a second", "2M"), ("5 MB a second", "5M"), ("10 MB a second", "10M"), ("25 MB a second", "25M")];
+    public string RateText => RateOptions.FirstOrDefault(o => o.Value == saved.RateLimit) is { Label: { } label } && saved.RateLimit.Length > 0 ? label + " for each download" : "No limit";
+    /// <summary>Takes effect for downloads that start from now on.</summary>
+    public void SetRate(string value) { Engine.RateLimit = saved.RateLimit = value; Raise(nameof(RateText)); SaveSoon(); }
 
     public string SignInText => Engine.SignInName;
     public static readonly string[] SignInOptions = ["Off", "Firefox", "Chrome", "Edge", "Brave", "A cookies file"];
