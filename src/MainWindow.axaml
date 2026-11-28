@@ -1,0 +1,260 @@
+<Window xmlns="https://github.com/avaloniaui" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:l="using:Grabber"
+        x:Class="Grabber.MainWindow" x:DataType="l:MainViewModel"
+        Title="The Grabber" Icon="/Assets/icon.ico" Width="880" Height="760" MinWidth="600" MinHeight="480" WindowStartupLocation="CenterScreen"
+        Background="{StaticResource Bg}" Foreground="{StaticResource Text}" FontFamily="{StaticResource Ui}" FontSize="15"
+        ExtendClientAreaToDecorationsHint="True" WindowDecorations="BorderOnly" ExtendClientAreaTitleBarHeightHint="44"
+        UseLayoutRounding="True">
+  <Grid RowDefinitions="44,*">
+    <!-- The title strip: the name, and the one way into Settings. The rest of it drags the window. -->
+    <Border Background="Transparent" WindowDecorationProperties.ElementRole="TitleBar" />
+    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Top">
+      <Button Classes="cap" Click="MinimizeClick" WindowDecorationProperties.ElementRole="MinimizeButton" AutomationProperties.Name="Minimize window"><Path Width="10" Height="1" Stretch="Fill" Stroke="{StaticResource Muted}" StrokeThickness="1" Data="M0,0 L10,0" /></Button>
+      <Button Classes="cap" Click="MaximizeClick" WindowDecorationProperties.ElementRole="MaximizeButton" AutomationProperties.Name="Maximize or restore window"><Path Width="10" Height="10" Stroke="{StaticResource Muted}" StrokeThickness="1" Data="M0.5,0.5 L9.5,0.5 L9.5,9.5 L0.5,9.5 Z" /></Button>
+      <Button Classes="cap close" Click="CloseClick" WindowDecorationProperties.ElementRole="CloseButton" AutomationProperties.Name="Close window"><Path Width="10" Height="10" Stroke="{StaticResource Muted}" StrokeThickness="1" Data="M0,0 L10,10 M10,0 L0,10" /></Button>
+    </StackPanel>
+    <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="14">
+      <TextBlock Text="The Grabber" FontSize="13" FontWeight="SemiBold" VerticalAlignment="Center" IsHitTestVisible="False" />
+      <Button Name="SettingsLink" Classes="link" Content="Settings" FontSize="13" Padding="6,4" WindowDecorationProperties.ElementRole="User">
+        <Button.Flyout>
+          <Flyout Placement="Bottom" Opened="SettingsOpened">
+            <StackPanel Width="380" Margin="2">
+              <Grid ColumnDefinitions="96,*,Auto" MinHeight="44">
+                <TextBlock Classes="muted" Text="Engine" VerticalAlignment="Center" />
+                <TextBlock Grid.Column="1" Text="{Binding EngineText}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                <Button Grid.Column="2" Classes="link main" Content="Update" Click="UpdateEngineClick" />
+              </Grid>
+              <Grid ColumnDefinitions="96,*,Auto" MinHeight="44" ToolTip.Tip="Used only when a site asks for a sign-in, such as age-restricted or members-only videos">
+                <TextBlock Classes="muted" Text="Sign in with" VerticalAlignment="Center" />
+                <TextBlock Grid.Column="1" Text="{Binding SignInText}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                <Button Grid.Column="2" Classes="link" Content="Change" Click="SignInClick" />
+              </Grid>
+              <Grid ColumnDefinitions="96,*,Auto" MinHeight="44">
+                <TextBlock Classes="muted" Text="Save to" VerticalAlignment="Center" />
+                <TextBlock Grid.Column="1" Text="{Binding SaveDir}" VerticalAlignment="Center" TextTrimming="PathSegmentEllipsis" ToolTip.Tip="{Binding SaveDir}" />
+                <StackPanel Grid.Column="2" Orientation="Horizontal">
+                  <Button Classes="link" Content="Open" Click="OpenSaveDirClick" />
+                  <Button Classes="link" Content="Change" Click="ChangeDirClick" />
+                </StackPanel>
+              </Grid>
+            </StackPanel>
+          </Flyout>
+        </Button.Flyout>
+      </Button>
+    </StackPanel>
+
+    <ScrollViewer Grid.Row="1" Name="Scroller" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+      <StackPanel MaxWidth="700" Margin="24,0,24,48">
+        <TextBlock Classes="h1" Classes.small="{Binding HasLink}"><Run Text="Paste a link. Get the " /><Run Text="video" FontWeight="Bold" Foreground="{StaticResource Loud}" /><Run Text="." /></TextBlock>
+        <l:Reveal IsOpen="{Binding NoLink}">
+          <TextBlock Classes="muted" Text="YouTube, X, and about a thousand other sites. Several links or a playlist work too." TextAlignment="Center" TextWrapping="Wrap" Margin="0,0,0,26" />
+        </l:Reveal>
+
+        <Border Name="LinkCard" Classes="card linkbox" CornerRadius="12" Padding="18,0,6,0">
+          <Grid ColumnDefinitions="*,Auto">
+            <TextBox Name="LinkBox" Text="{Binding LinkText}" PlaceholderText="Paste a link here" FontSize="16" BorderThickness="0" Padding="0,14" MinHeight="0"
+                     VerticalContentAlignment="Center" AcceptsReturn="False" />
+            <Button Grid.Column="1" Classes="link boxed" Content="Clear" Padding="14,10" Click="ClearClick" IsVisible="{Binding HasText}" />
+          </Grid>
+        </Border>
+
+        <!-- A link waiting on the clipboard is offered, never read on its own. -->
+        <l:Reveal IsOpen="{Binding HasClip}">
+          <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,10,0,0" Spacing="6">
+            <TextBlock Classes="muted" Text="Link on your clipboard:" FontSize="14" VerticalAlignment="Center" />
+            <TextBlock Text="{Binding ClipShort}" FontSize="14" VerticalAlignment="Center" />
+            <Button Classes="link main" Content="Use it" Click="UseClipClick" />
+          </StackPanel>
+        </l:Reveal>
+
+        <!-- Reading the link: the card's shape, breathing, so the real one arrives in a place already made for it. -->
+        <l:Reveal IsOpen="{Binding IsReading}">
+          <Border Classes="card" Margin="0,18,0,0" Padding="16">
+            <Grid ColumnDefinitions="Auto,*">
+              <Border Classes.pulse="{Binding Pulse}" Width="168" Height="94" CornerRadius="8" Background="{StaticResource Card2}" />
+              <StackPanel Grid.Column="1" Margin="16,0,0,0" VerticalAlignment="Center" Spacing="10">
+                <TextBlock Classes="muted" Text="Reading the link" />
+                <Border Classes.pulse="{Binding Pulse}" Height="12" Width="260" CornerRadius="4" HorizontalAlignment="Left" Background="{StaticResource Card2}" />
+                <Border Classes.pulse="{Binding Pulse}" Height="12" Width="150" CornerRadius="4" HorizontalAlignment="Left" Background="{StaticResource Card2}" />
+              </StackPanel>
+            </Grid>
+          </Border>
+        </l:Reveal>
+
+        <l:Reveal IsOpen="{Binding HasError}">
+          <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,16,0,0" Spacing="6">
+            <TextBlock Classes="bad" Text="{Binding Error}" TextWrapping="Wrap" MaxWidth="560" VerticalAlignment="Center" TextAlignment="Center" />
+            <Button Classes="link main" Content="Get it" Click="GetEngineClick" IsVisible="{Binding CanGet}" />
+          </StackPanel>
+        </l:Reveal>
+
+        <!-- The link, read: what it is, how big to get it, and Download. -->
+        <l:Reveal IsOpen="{Binding HasInfo}">
+          <Border Classes="card" Margin="0,18,0,0">
+            <StackPanel>
+              <Grid ColumnDefinitions="Auto,*" Margin="16">
+                <Border Width="168" Height="94" CornerRadius="8" ClipToBounds="True" Background="{StaticResource NoPicture}">
+                  <Panel>
+                    <Image Source="{Binding Thumb}" Stretch="UniformToFill" />
+                    <Border Background="#C0000000" CornerRadius="4" Padding="6,2" HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="6" IsVisible="{Binding Length, Converter={x:Static StringConverters.IsNotNullOrEmpty}}">
+                      <TextBlock Text="{Binding Length}" FontSize="12" FontWeight="SemiBold" />
+                    </Border>
+                  </Panel>
+                </Border>
+                <StackPanel Grid.Column="1" Margin="16,0,0,0" VerticalAlignment="Center" Spacing="4">
+                  <TextBlock Text="{Binding Title}" FontSize="18" FontWeight="SemiBold" TextWrapping="Wrap" MaxLines="2" TextTrimming="CharacterEllipsis" />
+                  <TextBlock Classes="muted" Text="{Binding Detail}" FontSize="14" TextTrimming="CharacterEllipsis" />
+                </StackPanel>
+              </Grid>
+
+              <ItemsControl ItemsSource="{Binding Choices}" Margin="12,0,12,16">
+                <ItemsControl.ItemsPanel><ItemsPanelTemplate><UniformGrid Rows="1" /></ItemsPanelTemplate></ItemsControl.ItemsPanel>
+                <ItemsControl.ItemTemplate>
+                  <DataTemplate x:DataType="l:Choice">
+                    <Button Classes="tile" Classes.on="{Binding IsOn}" Click="ChoiceClick">
+                      <StackPanel Spacing="1">
+                        <TextBlock Text="{Binding Label}" FontWeight="SemiBold" />
+                        <TextBlock Classes="muted" Text="{Binding Sub}" FontSize="13" />
+                      </StackPanel>
+                    </Button>
+                  </DataTemplate>
+                </ItemsControl.ItemTemplate>
+              </ItemsControl>
+
+              <Border Classes="row">
+                <Grid ColumnDefinitions="130,*,Auto">
+                  <TextBlock Classes="muted" Text="Save to" VerticalAlignment="Center" />
+                  <TextBlock Grid.Column="1" Text="{Binding SaveDir}" VerticalAlignment="Center" TextTrimming="PathSegmentEllipsis" ToolTip.Tip="{Binding SaveDir}" />
+                  <Button Grid.Column="2" Classes="link" Content="Change" Click="ChangeDirClick" Margin="0,0,-8,0" />
+                </Grid>
+              </Border>
+
+              <Border Classes="row" IsVisible="{Binding CanPick}">
+                <Grid ColumnDefinitions="130,*,Auto">
+                  <TextBlock Classes="muted" Text="Videos" VerticalAlignment="Center" />
+                  <TextBlock Grid.Column="1" Text="{Binding PickText}" VerticalAlignment="Center" />
+                  <Button Grid.Column="2" Classes="link" Content="{Binding PickLink}" Click="PickClick" Margin="0,0,-8,0" />
+                </Grid>
+              </Border>
+              <l:Reveal IsOpen="{Binding Picking}">
+                <Border BorderBrush="{StaticResource Line}" BorderThickness="0,1,0,0" Background="{StaticResource Deep}">
+                  <DockPanel>
+                    <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal" HorizontalAlignment="Right" Margin="8,2">
+                      <Button Classes="link" Content="All" Click="PickAllClick" />
+                      <Button Classes="link" Content="None" Click="PickNoneClick" />
+                    </StackPanel>
+                    <ScrollViewer MaxHeight="252" VerticalScrollBarVisibility="Auto">
+                      <ItemsControl ItemsSource="{Binding Entries}">
+                        <ItemsControl.ItemsPanel><ItemsPanelTemplate><VirtualizingStackPanel /></ItemsPanelTemplate></ItemsControl.ItemsPanel>
+                        <ItemsControl.ItemTemplate>
+                          <DataTemplate x:DataType="l:Entry">
+                            <Button Classes="entry" Classes.on="{Binding IsOn}" Click="EntryClick">
+                              <Grid ColumnDefinitions="26,34,*,Auto">
+                                <Path Classes="tick" Data="M1,5 L4.5,8.5 L11,1" Stroke="{StaticResource Loud}" StrokeThickness="2" StrokeLineCap="Round" StrokeJoin="Round" Width="12" Height="10" HorizontalAlignment="Left" VerticalAlignment="Center" />
+                                <TextBlock Grid.Column="1" Classes="muted" Text="{Binding Number}" FontSize="13" VerticalAlignment="Center" />
+                                <TextBlock Grid.Column="2" Text="{Binding Title}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                                <TextBlock Grid.Column="3" Classes="muted" Text="{Binding Length}" FontSize="13" VerticalAlignment="Center" Margin="12,0,0,0" />
+                              </Grid>
+                            </Button>
+                          </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                      </ItemsControl>
+                    </ScrollViewer>
+                  </DockPanel>
+                </Border>
+              </l:Reveal>
+
+              <l:Reveal IsOpen="{Binding More}">
+                <StackPanel>
+                  <Border Classes="row" IsVisible="{Binding CanTrim}">
+                    <Grid ColumnDefinitions="130,*,Auto">
+                      <TextBlock Classes="muted" Text="Only a part" VerticalAlignment="Center" />
+                      <l:RangeBar Grid.Column="1" Lo="{Binding TrimLo}" Hi="{Binding TrimHi}" Span="{Binding Duration}" Margin="-4,0,12,0" VerticalAlignment="Center" />
+                      <TextBlock Grid.Column="2" Text="{Binding TrimText}" VerticalAlignment="Center" MinWidth="96" TextAlignment="Right" />
+                    </Grid>
+                  </Border>
+                  <Border Classes="row" IsVisible="{Binding ShowSubs}">
+                    <Grid ColumnDefinitions="130,*,Auto">
+                      <TextBlock Classes="muted" Text="Subtitles" VerticalAlignment="Center" />
+                      <TextBlock Grid.Column="1" Text="English, built into the file" VerticalAlignment="Center" />
+                      <ToggleButton Grid.Column="2" Classes="sw" IsChecked="{Binding Subs}" />
+                    </Grid>
+                  </Border>
+                  <Border Classes="row" IsVisible="{Binding CanSponsors}">
+                    <Grid ColumnDefinitions="130,*,Auto">
+                      <TextBlock Classes="muted" Text="Skip sponsors" VerticalAlignment="Center" />
+                      <TextBlock Grid.Column="1" Text="Cuts sponsor reads out of the file" VerticalAlignment="Center" />
+                      <ToggleButton Grid.Column="2" Classes="sw" IsChecked="{Binding Sponsors}" />
+                    </Grid>
+                  </Border>
+                  <Border Classes="row">
+                    <Grid ColumnDefinitions="130,*,Auto">
+                      <TextBlock Classes="muted" Text="File type" VerticalAlignment="Center" />
+                      <TextBlock Grid.Column="1" Text="{Binding TypeText}" VerticalAlignment="Center" />
+                      <Button Grid.Column="2" Classes="link" Content="Change" Click="TypeClick" Margin="0,0,-8,0" />
+                    </Grid>
+                  </Border>
+                </StackPanel>
+              </l:Reveal>
+
+              <Border Classes="row" Background="{StaticResource Deep}" MinHeight="64">
+                <Grid ColumnDefinitions="Auto,*,Auto">
+                  <Button Classes="link" Content="{Binding MoreText}" Click="MoreClick" Margin="-8,0,0,0" />
+                  <TextBlock Grid.Column="1" Classes="muted" Text="{Binding GoNote}" FontSize="14" VerticalAlignment="Center" HorizontalAlignment="Right" Margin="0,0,16,0" TextTrimming="CharacterEllipsis" />
+                  <Button Grid.Column="2" Name="GoButton" Classes="go" Content="Download" Click="DownloadClick" VerticalAlignment="Center" />
+                </Grid>
+              </Border>
+            </StackPanel>
+          </Border>
+        </l:Reveal>
+
+        <TextBlock Classes="h3" Text="Downloads" Margin="0,36,0,14" />
+        <Border Classes="card">
+          <StackPanel>
+            <l:Reveal IsOpen="{Binding NoItems}">
+              <TextBlock Classes="dim" Text="Nothing here yet" HorizontalAlignment="Center" Margin="0,22" />
+            </l:Reveal>
+            <ItemsControl ItemsSource="{Binding Items}" Margin="0,-1,0,0">
+              <ItemsControl.ItemTemplate>
+                <DataTemplate x:DataType="l:DownloadItem">
+                  <l:Reveal IsOpen="{Binding Shown}">
+                    <Border BorderBrush="{StaticResource Line}" BorderThickness="0,1,0,0" Padding="16,12" Background="Transparent">
+                      <Border.ContextMenu>
+                        <ContextMenu>
+                          <MenuItem Header="Copy the link" Click="CopyLinkClick" />
+                          <MenuItem Header="Remove from this list" Click="RemoveClick" />
+                        </ContextMenu>
+                      </Border.ContextMenu>
+                      <Grid ColumnDefinitions="Auto,*,Auto">
+                        <Border Width="84" Height="47" CornerRadius="6" ClipToBounds="True" Background="{StaticResource NoPicture}">
+                          <Image Source="{Binding Thumb}" Stretch="UniformToFill" />
+                        </Border>
+                        <StackPanel Grid.Column="1" Margin="14,0,10,0" VerticalAlignment="Center">
+                          <TextBlock Text="{Binding Title}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                          <Grid ColumnDefinitions="Auto,*" Margin="0,2,0,0">
+                            <TextBlock Classes.ok="{Binding IsDone}" Classes.bad="{Binding IsFailed}" Text="{Binding Word}" FontSize="13" />
+                            <TextBlock Grid.Column="1" Classes="muted" Text="{Binding Meta}" FontSize="13" TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding Error}" />
+                          </Grid>
+                          <l:Reveal IsOpen="{Binding IsActive}">
+                            <Border Height="4" CornerRadius="2" ClipToBounds="True" Background="#2C3039" Margin="0,8,0,0">
+                              <l:FillBar Classes.unsure="{Binding Breathes}" Value="{Binding Bar}" />
+                            </Border>
+                          </l:Reveal>
+                        </StackPanel>
+                        <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,-8,0">
+                          <Button Classes="link" Classes.main="{Binding FirstLoud}" Content="{Binding First}" Click="FirstClick" />
+                          <Button Classes="link" Content="{Binding Second}" Click="SecondClick" />
+                        </StackPanel>
+                      </Grid>
+                    </Border>
+                  </l:Reveal>
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+          </StackPanel>
+        </Border>
+        <Button Classes="link" Content="{Binding OlderText}" Click="OlderClick" IsVisible="{Binding HasOlder}" HorizontalAlignment="Center" Margin="0,10,0,0" />
+      </StackPanel>
+    </ScrollViewer>
+  </Grid>
+</Window>

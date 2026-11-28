@@ -1,0 +1,306 @@
+using System.ComponentModel;
+using System.Diagnostics;
+using System.Runtime.CompilerServices;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using Avalonia.Media.Imaging;
+
+namespace Grabber;
+
+public abstract class Observable : INotifyPropertyChanged
+{
+    public event PropertyChangedEventHandler? PropertyChanged;
+    protected bool Set<T>(ref T field, T value, [CallerMemberName] string? name = null)
+    {
+        if (EqualityComparer<T>.Default.Equals(field, value)) return false;
+        field = value;
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));
+        return true;
+    }
+    protected void Raise(string name) => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));
+}
+
+/// <summary>One of the size tiles under a link.</summary>
+public sealed class Choice : Observable
+{
+    public string Label { get; init; } = "";
+    public int Height { get; init; }
+    public long Bytes { get; set; }
+    private string sub = ""; public string Sub { get => sub; set => Set(ref sub, value); }
+    private bool isOn; public bool IsOn { get => isOn; set => Set(ref isOn, value); }
+}
+
+/// <summary>One video of a playlist, for picking which to take.</summary>
+public sealed class Entry : Observable
+{
+    public int Number { get; init; }
+    public string Id { get; init; } = "";
+    public string Title { get; init; } = "";
+    public string Length { get; init; } = "";
+    private bool isOn = true; public bool IsOn { get => isOn; set => Set(ref isOn, value); }
+}
+
+public enum ItemState { Queued, Running, Finishing, Paused, Done, Failed }
+
+/// <summary>One row of the Downloads list.</summary>
+public sealed class DownloadItem : Observable
+{
+    public string Id { get; init; } = Guid.NewGuid().ToString("N");
+    public Request Req { get; init; } = new();
+    public string Label { get; init; } = "";
+    public DateTime When { get; set; } = DateTime.Now;
+    public string? File { get; set; }
+    public long Bytes { get; set; }
+    public string? Error { get; set; }
+    /// <summary>A link queued without being read first is shown by its address until the engine learns its name.</summary>
+    public bool NeedsTitle;
+    /// <summary>Canceled or removed: out of the queue and out of the saved list at once, even while its row folds away.</summary>
+    public bool Gone;
+    /// <summary>How many clock ticks in a row the engine has had nothing left to download.</summary>
+    public int Quiet;
+
+    private string title = ""; public string Title { get => title; set => Set(ref title, value); }
+    private string meta = ""; public string Meta { get => meta; private set => Set(ref meta, value); }
+    private string word = ""; public string Word { get => word; private set => Set(ref word, value); }
+    private double fraction; public double Fraction { get => fraction; set { if (Set(ref fraction, value)) Raise(nameof(Bar)); } }
+    private Bitmap? thumb; public Bitmap? Thumb { get => thumb; set => Set(ref thumb, value); }
+    private bool shown; public bool Shown { get => shown; set => Set(ref shown, value); }
+    private string first = "", second = "";
+    public string First { get => first; private set => Set(ref first, value); }
+    public string Second { get => second; private set => Set(ref second, value); }
+    private bool isActive, isDone, isFailed, isUnsure, firstLoud;
+    /// <summary>The progress line shows.</summary>
+    public bool IsActive { get => isActive; private set => Set(ref isActive, value); }
+    public bool IsDone { get => isDone; private set => Set(ref isDone, value); }
+    public bool IsFailed { get => isFailed; private set => Set(ref isFailed, value); }
+    /// <summary>The first word is the thing to do next (Play, Resume, Try again), so it takes the color.</summary>
+    public bool FirstLoud { get => firstLoud; private set => Set(ref firstLoud, value); }
+    /// <summary>Working, with no way to say how far along: the whole line breathes instead of filling.</summary>
+    public bool IsUnsure { get => isUnsure; private set { if (Set(ref isUnsure, value)) { Raise(nameof(Bar)); Raise(nameof(Breathes)); } } }
+    public bool Breathes => isUnsure && !Reveal.Still;
+    /// <summary>How much of the line is filled: all of it while there is no measure, otherwise the share done.</summary>
+    public double Bar => isUnsure ? 1 : fraction;
+
+    private ItemState state = ItemState.Queued;
+    public ItemState State { get => state; set { state = value; Refresh(); } }
+
+    // What the engine last said. Written by the reading thread, read by the window's clock a few times a second.
+    private readonly object gate = new();
+    private long fileDone, fileTotal, earlier;
+    private double speed;
+    private int index, count;
+    private string? nowTitle, announced, listName;
+    private bool dirty;
+    public Process? Proc;
+    /// <summary>Set before the engine is stopped on purpose, so its exit is not read as a failure.</summary>
+    public ItemState? StopFor;
+    /// <summary>The last finished file the engine named, inside the working folder.</summary>
+    public string? Announced { get { lock (gate) return announced; } }
+    /// <summary>The link turned out to be a list of videos; its name, once the engine has said it.</summary>
+    public string? ListName { get { lock (gate) return listName; } }
+    public bool IsList { get { lock (gate) return count > 1 || listName is { Length: > 0 }; } }
+
+    public void Feed(string line)
+    {
+        if (line.StartsWith(Engine.ProgressMark, StringComparison.Ordinal))
+        {
+            var p = line.Split('|');
+            if (p.Length < 6) return;
+            lock (gate)
+            {
+                long done = Long(p[2]), total = Long(p[3]); if (total == 0) total = Long(p[4]);
+                if (p[1] == "finished") { earlier += Math.Max(done, total); fileDone = fileTotal = 0; }
+                else { fileDone = done; fileTotal = total; speed = double.TryParse(p[5], out var s) ? s : 0; }
+                dirty = true;
+            }
+        }
+        else if (line.StartsWith(Engine.TitleMark, StringComparison.Ordinal))
+        {
+            var p = line.Split('|', 4);
+            if (p.Length < 4) return;
+            string? name = Engine.Unquote(p[3]);
+            lock (gate)
+            {
+                int.TryParse(p[1], out index); int.TryParse(p[2], out count); nowTitle = name;
+                if (count > 1) { earlier = 0; fileDone = fileTotal = 0; }
+                dirty = true;
+            }
+        }
+        else if (line.StartsWith(Engine.ListMark, StringComparison.Ordinal))
+        {
+            string? name = Engine.Unquote(line[Engine.ListMark.Length..]);
+            if (name is { Length: > 0 }) lock (gate) listName = name;
+        }
+        else if (line.StartsWith(Engine.FileMark, StringComparison.Ordinal))
+        {
+            string? path = Engine.Unquote(line[Engine.FileMark.Length..]);
+            if (path is not null) lock (gate) announced = path;
+        }
+    }
+    private static long Long(string s) => double.TryParse(s, out var d) ? (long)d : 0;
+
+    /// <summary>Called on the window's thread: moves what the engine said onto the row.</summary>
+    public void Tick()
+    {
+        if (state != ItemState.Running) return;
+        long done, total, before; double rate; int at, of; string? name;
+        lock (gate) { if (!dirty) return; dirty = false; done = fileDone; total = fileTotal; before = earlier; rate = speed; at = index; of = count; name = nowTitle; }
+        if (of <= 1 && name is { Length: > 0 } && NeedsTitle) { Title = name; NeedsTitle = false; }
+        double part;
+        long all = Math.Max(Req.ExpectBytes, before + total), have = before + done;
+        if (of > 1)
+        {
+            part = (at - 1 + (total > 0 ? (double)done / total : 0)) / of;
+            Meta = $"Video {at} of {of} · {name}";
+        }
+        else if (all > 0)
+        {
+            part = (double)have / all;
+            var text = $"{part * 100:0}% · {Words.Size(have)} of {Words.Size(all)}";
+            if (rate > 0) { text += $" · {Words.Size((long)rate)} a second"; if (all > have) text += " · " + Words.Left((all - have) / rate); }
+            Meta = text;
+        }
+        else { part = 0; Meta = have > 0 ? Words.Size(have) + " so far" : "Working"; }
+        IsUnsure = part <= 0;
+        if (part > 0) Fraction = Math.Min(part, 0.995);   // the last sliver is the finishing step
+    }
+
+    public void Refresh()
+    {
+        IsActive = state is ItemState.Queued or ItemState.Running or ItemState.Finishing or ItemState.Paused;
+        IsDone = state == ItemState.Done; IsFailed = state == ItemState.Failed;
+        FirstLoud = state is ItemState.Done or ItemState.Failed or ItemState.Paused;
+        IsUnsure = state is ItemState.Finishing || (state == ItemState.Running && Fraction <= 0);
+        // A whole list ends up as a folder; there is nothing to "play", only to open.
+        bool folder = state == ItemState.Done && File is { } path && Directory.Exists(path);
+        (First, Second) = state switch
+        {
+            ItemState.Done => folder ? ("Open folder", "Remove") : ("Play", "Show in folder"),
+            ItemState.Failed => ("Try again", "Remove"),
+            ItemState.Paused => ("Resume", "Cancel"),
+            _ => ("Pause", "Cancel"),
+        };
+        Word = state switch { ItemState.Done => "Done", ItemState.Failed => "Did not work", _ => "" };
+        switch (state)
+        {
+            case ItemState.Queued: Meta = "Waiting for its turn"; break;
+            case ItemState.Running: if (Meta.Length == 0 || Meta.StartsWith("Waiting", StringComparison.Ordinal) || Meta.StartsWith("Paused", StringComparison.Ordinal) || Meta.StartsWith("Finishing", StringComparison.Ordinal)) Meta = "Starting"; break;
+            case ItemState.Finishing: Meta = "Finishing the file"; break;
+            case ItemState.Paused: Meta = Fraction > 0 ? $"Paused at {Fraction * 100:0}%" : "Paused"; break;
+            case ItemState.Done: Fraction = 1; Meta = " · " + string.Join(" · ", new[] { Label, Bytes > 0 ? Words.Size(Bytes) : "", Words.When(When) }.Where(s => s.Length > 0)); break;
+            case ItemState.Failed: Meta = " · " + (Error ?? "No reason given"); break;
+        }
+    }
+
+    /// <summary>The engine has finished every download it started and is now joining or converting.</summary>
+    public bool AllDownloaded { get { lock (gate) return earlier > 0 && fileTotal == 0; } }
+    /// <summary>More bytes arrived after the row said "finishing" (the sound follows the picture): it is downloading again.</summary>
+    public bool Resumed { get { lock (gate) return dirty && (fileTotal > 0 || fileDone > 0); } }
+    /// <summary>A fresh try starts its count over; the row keeps showing where it was until the engine reports.</summary>
+    public void ResetProgress() { lock (gate) { fileDone = fileTotal = earlier = 0; speed = 0; dirty = false; announced = null; listName = null; index = count = 0; } }
+}
+
+/// <summary>Sizes, times and dates in plain words.</summary>
+public static class Words
+{
+    public static string Size(long bytes) => bytes switch
+    {
+        >= 1L << 30 => $"{bytes / (double)(1L << 30):0.0} GB",
+        >= 10L << 20 => $"{bytes / (double)(1L << 20):0} MB",
+        >= 1L << 20 => $"{bytes / (double)(1L << 20):0.#} MB",
+        _ => $"{Math.Max(1, bytes >> 10)} KB",
+    };
+    public static string Left(double seconds) => seconds switch
+    {
+        < 60 => $"{Math.Max(1, (int)seconds)} sec left",
+        < 3600 => $"{(int)(seconds / 60)} min left",
+        _ => $"{(int)(seconds / 3600)} hr {(int)(seconds % 3600 / 60)} min left",
+    };
+    public static string Clock(double seconds)
+    {
+        int s = (int)Math.Round(seconds);
+        return s >= 3600 ? $"{s / 3600}:{s % 3600 / 60:00}:{s % 60:00}" : $"{s / 60}:{s % 60:00}";
+    }
+    public static string Length(double seconds) => seconds switch
+    {
+        <= 0 => "",
+        < 90 => $"{(int)seconds} sec",
+        < 5400 => $"{(int)Math.Round(seconds / 60)} min",
+        _ => $"{(int)(seconds / 3600)} hr {(int)(seconds % 3600 / 60)} min",
+    };
+    private static readonly string[] Months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    public static string When(DateTime when)
+    {
+        var now = DateTime.Now; var ago = now - when;
+        if (ago < TimeSpan.FromMinutes(1)) return "just now";
+        if (ago < TimeSpan.FromHours(1)) return $"{(int)ago.TotalMinutes} min ago";
+        if (when.Date == now.Date) return "today";
+        if (when.Date == now.Date.AddDays(-1)) return "yesterday";
+        return when.Year == now.Year ? $"{Months[when.Month - 1]} {when.Day}" : $"{Months[when.Month - 1]} {when.Day}, {when.Year}";
+    }
+    public static string Tall(int height) => height switch { >= 4320 => "8K", >= 2160 => "4K", _ => height + "p" };
+}
+
+public sealed class SavedItem
+{
+    public string Id { get; set; } = "";
+    public string Title { get; set; } = "";
+    public string Label { get; set; } = "";
+    public string? File { get; set; }
+    public string? Error { get; set; }
+    public long Bytes { get; set; }
+    public long When { get; set; }
+    public int State { get; set; }
+    public double Fraction { get; set; }
+    public Request Req { get; set; } = new();
+}
+
+public sealed class Saved
+{
+    public string? SaveDir { get; set; }
+    public int Pref { get; set; } = 1080;
+    public string VideoType { get; set; } = "mp4";
+    public string AudioType { get; set; } = "mp3";
+    public bool Subs { get; set; }
+    public bool Sponsors { get; set; }
+    /// <summary>Where a sign-in comes from when a site asks for one (see Engine.SignIn).</summary>
+    public string SignIn { get; set; } = "";
+    /// <summary>When the app last looked for a newer yt-dlp (it looks once a day).</summary>
+    public long EngineChecked { get; set; }
+    /// <summary>Working folders of canceled downloads still to be removed, as "id|folder" (see MainViewModel.Owe).</summary>
+    public List<string> Cleanup { get; set; } = [];
+    public double Width { get; set; }
+    public double Height { get; set; }
+    public List<SavedItem> Items { get; set; } = [];
+}
+
+[JsonSourceGenerationOptions(WriteIndented = false)]
+[JsonSerializable(typeof(Saved))]
+internal sealed partial class SavedJson : JsonSerializerContext;
+
+public static class Store
+{
+    private static readonly string FilePath = Path.Combine(Engine.DataDir, "state.json");
+    /// <summary>Pictures of the app for checking it never read or write the real list.</summary>
+    public static bool Off;
+
+    public static Saved Load()
+    {
+        if (Off) return new Saved();
+        try { using var s = System.IO.File.OpenRead(FilePath); return JsonSerializer.Deserialize(s, SavedJson.Default.Saved) ?? new Saved(); }
+        catch (Exception e) when (e is IOException or JsonException or UnauthorizedAccessException) { return new Saved(); }
+    }
+
+    public static void Save(Saved saved)
+    {
+        if (Off) return;
+        try
+        {
+            Directory.CreateDirectory(Engine.DataDir);
+            string part = FilePath + ".part";
+            using (var s = System.IO.File.Create(part)) JsonSerializer.Serialize(s, saved, SavedJson.Default.Saved);
+            System.IO.File.Move(part, FilePath, true);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+    }
+}

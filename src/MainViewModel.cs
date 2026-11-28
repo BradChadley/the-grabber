@@ -1,0 +1,805 @@
+using System.Collections.ObjectModel;
+using System.Diagnostics;
+using Avalonia.Media.Imaging;
+using Avalonia.Threading;
+
+namespace Grabber;
+
+public sealed class MainViewModel : Observable
+{
+    private const int AtOnce = 3, Keep = 200, FirstShown = 25;
+    private readonly Saved saved;
+    private readonly DispatcherTimer clock, saver, typing;
+    private CancellationTokenSource? reading;
+    private VideoInfo? info;
+    private string? usedLink;
+    private bool closing;
+
+    /// <summary>How far along everything in hand is, 0 to 1, or null when nothing is downloading. For the taskbar.</summary>
+    public event Action<double?>? Progress;
+    /// <summary>A download ended, well or badly, with nothing else still going. For the notice.</summary>
+    public event Action<string, string>? Ended;
+
+    public ObservableCollection<Choice> Choices { get; } = [];
+    public ObservableCollection<Entry> Entries { get; } = [];
+    public ObservableCollection<DownloadItem> Items { get; } = [];
+    private readonly List<SavedItem> older = [];
+    /// <summary>Downloads whose engine is alive, whether or not their row is still in the list.</summary>
+    private readonly HashSet<DownloadItem> working = [];
+
+    public MainViewModel()
+    {
+        saved = Store.Load();
+        saveDir = saved.SaveDir is { Length: > 0 } dir && Directory.Exists(dir) ? dir : Environment.GetFolderPath(Environment.SpecialFolder.MyVideos);
+        subs = saved.Subs; sponsors = saved.Sponsors;
+        Engine.SignIn = saved.SignIn;
+        // Made stopped: each runs only while it has something to do, so an idle window does no work at all.
+        clock = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(250) };
+        clock.Tick += (_, _) => Tick();
+        saver = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(600) };
+        saver.Tick += (_, _) => { saver.Stop(); SaveNow(); };
+        typing = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(220) };
+        typing.Tick += (_, _) => { typing.Stop(); ReadLink(); };
+        foreach (var s in saved.Items)
+        {
+            if (Items.Count >= FirstShown) { older.Add(s); continue; }
+            Items.Add(FromSaved(s));
+        }
+    }
+
+    private static DownloadItem FromSaved(SavedItem s)
+    {
+        var item = new DownloadItem { Id = s.Id, Req = s.Req, Label = s.Label, Title = s.Title, File = s.File, Bytes = s.Bytes, Error = s.Error, When = DateTimeOffset.FromUnixTimeSeconds(s.When).LocalDateTime, Shown = true, Fraction = s.Fraction };
+        // Anything that was mid-flight when the app last closed waits, paused, for a word from the user.
+        var state = (ItemState)s.State;
+        item.State = state is ItemState.Done or ItemState.Failed ? state : ItemState.Paused;
+        return item;
+    }
+
+    // ---- the link box -------------------------------------------------------------------------------------------
+
+    private string linkText = "";
+    public string LinkText
+    {
+        get => linkText;
+        set
+        {
+            if (!Set(ref linkText, value ?? "")) return;
+            Raise(nameof(HasText));
+            // What is shown belongs to the old text. It goes at once, not when the next read starts, so Download can
+            // never act on a link that is no longer in the box.
+            typing.Stop(); Drop();
+            int links = Links(linkText).Length;
+            HasError = CanGet = false;
+            if (links == 0) { IsReading = false; HasLink = false; return; }
+            HasLink = true; IsReading = links == 1 && !Demo.On;
+            typing.Start();
+        }
+    }
+    public bool HasText => linkText.Length > 0;
+
+    private string? clipLink;
+    public string ClipShort => clipLink is null ? "" : Short(clipLink);
+    private bool hasClip; public bool HasClip { get => hasClip; private set => Set(ref hasClip, value); }
+
+    /// <summary>The window hands over what is on the clipboard each time it comes to the front.</summary>
+    public void SeeClipboard(string? text)
+    {
+        var links = Links(text ?? "");
+        string? link = links.Length == 1 ? links[0] : null;
+        if (link is not null && (link == usedLink || link == linkText.Trim())) link = null;
+        clipLink = link; Raise(nameof(ClipShort));
+        HasClip = link is not null && !HasLink;
+    }
+    public void UseClipboard() { if (clipLink is not null) LinkText = clipLink; }
+
+    public static string[] Links(string text) => text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)
+        .Where(w => (w.StartsWith("https://", StringComparison.OrdinalIgnoreCase) || w.StartsWith("http://", StringComparison.OrdinalIgnoreCase)) && Uri.TryCreate(w, UriKind.Absolute, out _))
+        .Distinct().ToArray();
+
+    private static string Short(string link)
+    {
+        string s = link[(link.IndexOf("://", StringComparison.Ordinal) + 3)..];
+        if (s.StartsWith("www.", StringComparison.OrdinalIgnoreCase)) s = s[4..];
+        return s.Length > 46 ? s[..45] + "…" : s;
+    }
+
+    // ---- what is under the link box -----------------------------------------------------------------------------
+
+    private bool hasLink, isReading, hasInfo, hasError, more, canGet;
+    /// <summary>A link is being read or is ready: the heading steps back to make room.</summary>
+    public bool HasLink { get => hasLink; private set { if (Set(ref hasLink, value)) { Raise(nameof(NoLink)); HasClip = clipLink is not null && !value; } } }
+    public bool NoLink => !hasLink;
+    public bool IsReading { get => isReading; private set { if (Set(ref isReading, value)) Raise(nameof(Pulse)); } }
+    /// <summary>The stand-in card breathes while a link is read, unless Windows has animations turned off.</summary>
+    public bool Pulse => isReading && !Reveal.Still;
+    public bool HasInfo { get => hasInfo; private set => Set(ref hasInfo, value); }
+    public bool HasError { get => hasError; private set => Set(ref hasError, value); }
+    /// <summary>The engine is missing and the error offers to fetch it.</summary>
+    public bool CanGet { get => canGet; private set => Set(ref canGet, value); }
+    public bool More { get => more; set { if (Set(ref more, value)) Raise(nameof(MoreText)); } }
+    public string MoreText => more ? "Fewer choices" : "More choices";
+
+    private string error = "", title = "", detail = "", goNote = "", length = "";
+    public string Error { get => error; private set => Set(ref error, value); }
+    public string Title { get => title; private set => Set(ref title, value); }
+    public string Detail { get => detail; private set => Set(ref detail, value); }
+    public string GoNote { get => goNote; private set => Set(ref goNote, value); }
+    public string Length { get => length; private set => Set(ref length, value); }
+    private Bitmap? thumb; public Bitmap? Thumb { get => thumb; private set => Set(ref thumb, value); }
+    /// <summary>The picture now belongs to a row in the list, which keeps it.</summary>
+    private bool thumbGiven;
+
+    private string saveDir;
+    public string SaveDir { get => saveDir; set { if (Set(ref saveDir, value)) { saved.SaveDir = value; SaveSoon(); } } }
+
+    private bool subs, sponsors, canTrim, canSubs, canSponsors;
+    public bool Subs { get => subs; set { if (Set(ref subs, value)) { saved.Subs = value; SaveSoon(); } } }
+    public bool Sponsors { get => sponsors; set { if (Set(ref sponsors, value)) { saved.Sponsors = value; SaveSoon(); } } }
+    public bool CanTrim { get => canTrim; private set => Set(ref canTrim, value); }
+    public bool CanSponsors { get => canSponsors; private set => Set(ref canSponsors, value); }
+    /// <summary>Subtitles go into a video file, whole: not into sound-only files, and not into a cut-out part (their times would be off).</summary>
+    public bool ShowSubs => canSubs && !AudioOnly && !Trimmed;
+
+    private double trimLo, trimHi = 1, duration;
+    public double TrimLo { get => trimLo; set { if (Set(ref trimLo, value)) Sizes(); } }
+    public double TrimHi { get => trimHi; set { if (Set(ref trimHi, value)) Sizes(); } }
+    public double Duration { get => duration; private set => Set(ref duration, value); }
+    private bool Trimmed => canTrim && (trimLo > 0.0005 || trimHi < 0.9995);
+    public string TrimText => info is null || !Trimmed ? "Whole video" : $"{Words.Clock(trimLo * info.Duration)} to {Words.Clock(trimHi * info.Duration)}";
+
+    private bool AudioOnly => Choices.FirstOrDefault(c => c.IsOn)?.Height == 0;
+    public string TypeText => AudioOnly
+        ? saved.AudioType switch { "m4a" => "M4A", "orig" => "As the site has it", _ => "MP3, plays everywhere" }
+        : saved.VideoType == "orig" ? "As the site has it, best quality" : "MP4, plays everywhere";
+    public string[] TypeOptions => AudioOnly ? ["MP3, plays everywhere", "M4A", "As the site has it"] : ["MP4, plays everywhere", "As the site has it, best quality"];
+    public void SetType(int option)
+    {
+        if (AudioOnly) saved.AudioType = option switch { 1 => "m4a", 2 => "orig", _ => "mp3" };
+        else saved.VideoType = option == 1 ? "orig" : "mp4";
+        Raise(nameof(TypeText)); Sizes(); SaveSoon();
+    }
+
+    /// <summary>Lets go of the link that was read: stops a read in flight, forgets its details, folds its card.</summary>
+    private void Drop()
+    {
+        reading?.Cancel(); reading = null;
+        if (info?.InfoFile is { } file) Engine.TryDelete(file);
+        info = null; HasInfo = false; More = false;
+        if (Thumb is { } old)
+        {
+            bool mine = !thumbGiven;
+            // The card is still folding away with the picture on it; let it finish before the picture is let go.
+            DispatcherTimer.RunOnce(() => { if (Thumb == old) Thumb = null; if (mine) old.Dispose(); }, TimeSpan.FromMilliseconds(500));
+        }
+    }
+
+    public void Clear()
+    {
+        typing.Stop(); Drop();
+        if (linkText.Length > 0) { linkText = ""; Raise(nameof(LinkText)); Raise(nameof(HasText)); }
+        IsReading = HasError = CanGet = false;
+        HasLink = false;
+    }
+
+    private async void ReadLink()
+    {
+        if (Demo.On) return;   // pictures of the app never touch the web
+        typing.Stop();   // whoever asked, there is one read per text, not one from the timer and one beside it
+        var links = Links(linkText);
+        if (links.Length == 0) { IsReading = false; HasLink = false; return; }
+        // The same needs whether it is one link, several, or a list.
+        if (Engine.YtDlp is null) { Fail("The download engine (yt-dlp) is not on this PC yet.", canGet: true); return; }
+        if (!Engine.HasFfmpeg) { Fail("ffmpeg is not on this PC. The Grabber needs it to join picture and sound.", canGet: true); return; }
+        if (links.Length > 1)
+        {
+            Show(new VideoInfo { Batch = links, Title = $"{links.Length} links", By = string.Join(", ", links.Select(l => new Uri(l).Host.Replace("www.", "")).Distinct().Take(3)) }, null);
+            return;
+        }
+        reading?.Cancel();
+        // "reading" names the one read that may show itself. Any newer text, or a newer read, takes the name away.
+        var cts = reading = new CancellationTokenSource();
+        IsReading = true;
+        VideoInfo? read = null; Bitmap? picture = null;
+        try
+        {
+            try { read = await Engine.ProbeAsync(links[0], cts.Token); }
+            // The sign-in is used only when a site asks for one, never by default: everything else is read signed out.
+            catch (EngineException e) when (Engine.SignIn.Length > 0 && Engine.WantsSignIn(e.Raw) && reading == cts)
+            {
+                read = await Engine.ProbeAsync(links[0], cts.Token, signIn: true);
+            }
+            // The picture is worth a short wait so the card arrives whole, but never holds it up for long.
+            if (read.ThumbUrl.Length > 0 && reading == cts)
+            {
+                var mine = read;
+                var fetch = Thumbs.FetchAsync(read.ThumbUrl, cts.Token);
+                if (await Task.WhenAny(fetch, Task.Delay(1200, cts.Token)) == fetch) picture = await fetch;
+                else _ = fetch.ContinueWith(t => Dispatcher.UIThread.Post(() =>
+                {
+                    if (!t.IsCompletedSuccessfully || t.Result is not { } late) return;
+                    if (info == mine && Thumb is null) { Thumb = late; thumbGiven = false; } else late.Dispose();
+                }), TaskScheduler.Default);
+            }
+            if (reading != cts) throw new OperationCanceledException();
+            Show(read, picture);
+        }
+        catch (OperationCanceledException) { Engine.TryDelete(read?.InfoFile); picture?.Dispose(); }
+        catch (EngineException e) { if (reading == cts) Fail(e.Message); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
+        {
+            if (reading == cts) Fail(e is System.ComponentModel.Win32Exception ? "The download engine would not start." : "The Grabber could not write to its own folder: " + Engine.CacheDir);
+        }
+        finally { if (reading == cts) reading = null; }   // a read that has ended is not "a read in flight"
+    }
+
+    private void Fail(string message, bool canGet = false) { IsReading = false; Error = message; CanGet = canGet; HasError = true; }
+
+    /// <summary>Fetches whichever part of the engine is missing, then reads the link that was waiting.</summary>
+    public async Task GetEngine()
+    {
+        CanGet = false;
+        try
+        {
+            if (Engine.YtDlp is null) { Error = "Getting yt-dlp from its makers"; await Engine.InstallAsync(); Engine.LookAgain(); }
+            if (!Engine.HasFfmpeg)
+            {
+                Error = "Getting ffmpeg";
+                await Engine.InstallFfmpegAsync(new Progress<double>(part => Error = $"Getting ffmpeg, {part * 100:0}%"));
+            }
+            HasError = false; IsReading = Links(linkText).Length == 1; ReadLink();
+        }
+        catch (Exception e) when (e is HttpRequestException or IOException or OperationCanceledException or UnauthorizedAccessException or InvalidDataException) { Fail("Could not get it. Check the connection and try again.", canGet: true); }
+    }
+
+    internal void Show(VideoInfo read, Bitmap? picture)
+    {
+        info = read;
+        Title = read.Title; Thumb = picture; thumbGiven = false;
+        Length = read.Batch is null && !read.IsPlaylist && read.Duration > 0 ? Words.Clock(read.Duration) : "";
+        var heights = read.Video.Select(v => v.Height).Distinct().OrderByDescending(h => h).ToList();
+        Detail = string.Join(" · ", new[]
+        {
+            read.By,
+            read.IsPlaylist ? (read.Count > 0 ? $"Playlist of {read.Count}" : "Playlist") : Words.Length(read.Duration),
+            heights.Count > 0 ? "up to " + Words.Tall(heights[0]) : "",
+        }.Where(s => s.Length > 0));
+        trimLo = 0; trimHi = 1; Raise(nameof(TrimLo)); Raise(nameof(TrimHi));
+        Duration = read.Duration;
+        CanTrim = read.Batch is null && !read.IsPlaylist && read.Duration > 2;
+        canSubs = read.HasSubs || read.IsPlaylist || read.Batch is not null;
+        CanSponsors = read.Site.Contains("youtube", StringComparison.OrdinalIgnoreCase) || read.Batch is not null;
+
+        Entries.Clear(); Picking = false;
+        for (int i = 0; i < read.Entries.Count; i++) Entries.Add(new Entry { Number = i + 1, Id = read.Entries[i].Id, Title = read.Entries[i].Title, Length = read.Entries[i].Duration > 0 ? Words.Clock(read.Entries[i].Duration) : "" });
+        Raise(nameof(CanPick)); Raise(nameof(PickText));
+
+        Choices.Clear();
+        if (heights.Count == 0)
+        {
+            // Nothing read ahead (a playlist or several links), or a site that names no sizes: offer the usual steps.
+            Choices.Add(new Choice { Label = "Best", Height = Request.Best });
+            if (read.IsPlaylist || read.Batch is not null) { Choices.Add(new Choice { Label = "1080p", Height = 1080 }); Choices.Add(new Choice { Label = "720p", Height = 720 }); }
+        }
+        else
+        {
+            int top = heights[0];
+            Choices.Add(new Choice { Label = top > 1080 ? "Best, " + Words.Tall(top) : Words.Tall(top), Height = top > 1080 ? Request.Best : top });
+            foreach (int step in (int[])[1080, 720, 480, 360])
+                if (Choices.Count < 3 && step < top && heights.FirstOrDefault(h => h <= step) is > 0 and var h && Choices.All(c => c.Height != h))
+                    Choices.Add(new Choice { Label = Words.Tall(h), Height = h });
+        }
+        Choices.Add(new Choice { Label = "Audio only", Height = 0 });
+        // The size picked last time, or the nearest one below it.
+        var pick = Choices.FirstOrDefault(c => c.Height == saved.Pref)
+            ?? Choices.Where(c => c.Height > 0 && c.Height <= saved.Pref).MaxBy(c => c.Height)
+            ?? Choices[0];
+        pick.IsOn = true;
+        Raise(nameof(TypeText)); Sizes();
+        IsReading = false; HasError = false; HasInfo = true; HasLink = true;
+    }
+
+    // ---- picking videos of a playlist ---------------------------------------------------------------------------
+
+    public bool CanPick => Entries.Count > 1;
+    private bool picking;
+    public bool Picking { get => picking; set { if (Set(ref picking, value)) Raise(nameof(PickLink)); } }
+    public string PickLink => picking ? "Done choosing" : "Choose";
+    private int Picked => Entries.Count(e => e.IsOn);
+    public string PickText => Picked == Entries.Count ? $"All {Entries.Count}" : $"{Picked} of {Entries.Count}";
+    public void Toggle(Entry entry) { entry.IsOn = !entry.IsOn; Raise(nameof(PickText)); Sizes(); }
+    public void PickAll(bool on) { foreach (var e in Entries) e.IsOn = on; Raise(nameof(PickText)); Sizes(); }
+
+    /// <summary>The chosen videos the way yt-dlp wants them: runs joined ("1-3,7"), or null for the whole list.</summary>
+    private string? PickedItems()
+    {
+        if (Entries.Count == 0 || Picked == Entries.Count) return null;
+        var parts = new List<string>(); int start = -1, last = -1;
+        foreach (var e in Entries.Where(e => e.IsOn))
+        {
+            if (e.Number == last + 1) { last = e.Number; continue; }
+            if (start > 0) parts.Add(start == last ? $"{start}" : $"{start}-{last}");
+            start = last = e.Number;
+        }
+        if (start > 0) parts.Add(start == last ? $"{start}" : $"{start}-{last}");
+        return string.Join(',', parts);
+    }
+
+    public void Pick(Choice choice)
+    {
+        foreach (var c in Choices) c.IsOn = c == choice;
+        saved.Pref = choice.Height; SaveSoon();
+        Raise(nameof(TypeText)); Sizes();
+    }
+
+    /// <summary>Works out each tile's size and the line beside the Download word.</summary>
+    private void Sizes()
+    {
+        Raise(nameof(TrimText)); Raise(nameof(ShowSubs));
+        if (info is null) return;
+        double part = Trimmed ? Math.Max(0.001, trimHi - trimLo) : 1;
+        foreach (var c in Choices)
+        {
+            long bytes = 0;
+            if (c.Height == 0) bytes = info.AudioBytes;
+            else if (info.Video.Count > 0)
+            {
+                int cap = c.Height, at = info.Video.Where(v => v.Height <= cap).Select(v => v.Height).DefaultIfEmpty(0).Max();
+                var fits = info.Video.Where(v => v.Height == at).ToList();
+                // The same choice the engine will make: the common kind when MP4 is wanted and it exists at this size.
+                var avc = fits.Where(v => v.Avc).ToList();
+                if (saved.VideoType == "mp4" && avc.Count > 0) fits = avc;
+                var stated = fits.Where(v => v.Exact).ToList();
+                if (stated.Count > 0) fits = stated;
+                // Among those, the engine takes the smoothest (most frames a second), then the fullest.
+                bytes = fits.Count > 0 ? fits.OrderByDescending(v => v.Fps).ThenByDescending(v => v.Bytes).First().Bytes : 0;
+                if (bytes > 0) bytes += info.AudioBytes;
+            }
+            c.Bytes = (long)(bytes * part);
+            string kind = c.Height == 0 ? (saved.AudioType switch { "m4a" => "M4A", "orig" => "Sound", _ => "MP3" }) : "Video";
+            c.Sub = c.Bytes > 0 ? $"{kind} · {Words.Size(c.Bytes)}" : kind;
+        }
+        var on = Choices.FirstOrDefault(c => c.IsOn);
+        if (on is null) return;
+        string sound = on.Height == 0 ? "sound only" : "always with sound";
+        int videos = Entries.Count > 0 ? Picked : info.Count;
+        string lead = info.Batch is { } batch ? $"{batch.Length} downloads" : info.IsPlaylist && videos > 0 ? (videos == 1 ? "1 video" : $"{videos} videos") : on.Bytes > 0 ? "About " + Words.Size(on.Bytes) : "";
+        GoNote = lead.Length > 0 ? $"{lead}, {sound}" : char.ToUpperInvariant(sound[0]) + sound[1..];
+    }
+
+    // ---- downloads ----------------------------------------------------------------------------------------------
+
+    public bool NoItems => Items.Count == 0;
+    public bool HasOlder => older.Count > 0;
+    public string OlderText => older.Count > 0 ? $"Show {older.Count} older" : "";
+    private void ListChanged() => Raise(nameof(NoItems));
+
+    public void ShowOlder()
+    {
+        foreach (var s in older) Items.Add(FromSaved(s));
+        older.Clear(); Raise(nameof(HasOlder)); Raise(nameof(OlderText));
+        LoadThumbs();
+    }
+
+    public void Download()
+    {
+        if (info is null || !HasInfo || Choices.FirstOrDefault(c => c.IsOn) is not { } choice) return;
+        if (Entries.Count > 0 && Picked == 0) return;   // nothing chosen from the list
+        var read = info;
+        foreach (string url in read.Batch ?? [read.Url])
+        {
+            var req = new Request
+            {
+                Url = url, InfoFile = read.InfoFile, Height = choice.Height, Dir = saveDir,
+                Type = choice.Height == 0 ? saved.AudioType : saved.VideoType,
+                Subs = subs && ShowSubs, Sponsors = sponsors && canSponsors, Playlist = read.IsPlaylist,
+                Start = Trimmed ? trimLo * read.Duration : 0, End = Trimmed && trimHi < 0.9995 ? trimHi * read.Duration : 0,
+                ExpectBytes = choice.Bytes, Items = PickedItems(), Ids = PickedItems() is null ? null : Entries.Where(e => e.IsOn).Select(e => e.Id).ToArray(), SignIn = read.SignIn,
+            };
+            var item = new DownloadItem { Req = req, Label = choice.Label.StartsWith("Best", StringComparison.Ordinal) ? "Best" : choice.Label, Title = read.Batch is null ? read.Title : Short(url), NeedsTitle = read.Batch is not null, Thumb = read.Batch is null ? Thumb : null };
+            item.State = ItemState.Queued;
+            Add(item);
+            if (read.Batch is null && Thumb is { } picture) { thumbGiven = true; Thumbs.Keep(picture, item.Id); }
+        }
+        usedLink = read.Batch is null ? read.Url : null;
+        // The details file now belongs to the download.
+        info = null;
+        Clear();
+        Pump(); SaveSoon();
+    }
+
+    private void Add(DownloadItem item)
+    {
+        Items.Insert(0, item);
+        ListChanged();
+        // Open the row once it is on screen, so it grows into place instead of popping in.
+        Dispatcher.UIThread.Post(() => item.Shown = true, DispatcherPriority.Background);
+    }
+
+    private void Pump()
+    {
+        if (Demo.On || closing) return;   // pictures of the app never start the engine
+        // Oldest waiting first.
+        for (int i = Items.Count - 1; i >= 0 && working.Count < AtOnce; i--)
+            if (Items[i] is { State: ItemState.Queued, Gone: false } next && !working.Contains(next)) _ = Run(next);
+        if (working.Count > 0) clock.Start(); else clock.Stop();
+    }
+
+    private async Task Run(DownloadItem item)
+    {
+        working.Add(item);
+        item.StopFor = null; item.ResetProgress();
+        item.State = ItemState.Running;
+        string? error = null; int code = -1; bool done = false;
+        try
+        {
+            string stage = await Task.Run(() => Engine.MakeStage(item.Req, item.Id));
+            bool useInfo = item.Req.InfoFile is { } f && File.Exists(f);
+            while (item.StopFor is null && !item.Gone)
+            {
+                string? said = null, cookies = null;
+                try
+                {
+                    using var p = Engine.Start(Engine.DownloadArgs(item.Req, stage, useInfo, out cookies));
+                    item.Proc = p;
+                    try
+                    {
+                        (code, said) = await Task.Run(async () =>
+                        {
+                            string? err = null, wants = null;
+                            var errors = Task.Run(async () =>
+                            {
+                                while (await p.StandardError.ReadLineAsync() is { } l)
+                                    if (l.StartsWith("ERROR", StringComparison.Ordinal)) { err = l; if (wants is null && Engine.WantsSignIn(l)) wants = l; }
+                            });
+                            while (await p.StandardOutput.ReadLineAsync() is { } line) item.Feed(line);
+                            await errors; await p.WaitForExitAsync();
+                            // In a list, a later error must not hide an earlier request to sign in: that one can be acted on.
+                            return (p.ExitCode, wants ?? err);
+                        });
+                    }
+                    finally { item.Proc = null; Engine.Kill(p); }
+                }
+                finally { Engine.TryDelete(cookies); }
+                error ??= said;   // the first reason is the useful one
+                if (code == 0 || item.StopFor is not null || item.Gone) break;
+                // A link queued unread can turn out to want a sign-in; with one chosen in Settings, it gets one more try with it.
+                if (!item.Req.SignIn && Engine.SignIn.Length > 0 && Engine.WantsSignIn(said)) { item.Req.SignIn = true; useInfo = false; error = null; item.ResetProgress(); continue; }
+                // Saved link details go stale (addresses inside them expire). Only then is a fresh read worth one more try;
+                // a full drive or a failed conversion would just fail the same way twice.
+                if (!useInfo || !Engine.LooksStale(said)) break;
+                useInfo = false; error = null; item.ResetProgress();
+            }
+            if (code == 0 && item.StopFor is null && !item.Gone)
+            {
+                string? announced = item.Announced, list = item.IsList || item.Req.Playlist ? item.ListName ?? item.Title : null;
+                // Cancel is honored up to the moment the files are made visible; from there the delivery is carried through.
+                var (file, bytes, problem) = await Task.Run(() => Engine.Deliver(item.Req, item.Id, announced, list, () => item.Gone));
+                if (problem is null) { item.File = file; item.Bytes = bytes; done = true; } else error = problem;
+            }
+        }
+        catch (EngineException e) { error = e.Message; }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
+        {
+            error = e is System.ComponentModel.Win32Exception ? "The download engine would not start." : "Could not write to " + item.Req.Dir;
+        }
+        finally { working.Remove(item); }
+
+        if (item.Gone && !done) Clean(item);
+        else if (done)
+        {
+            item.When = DateTime.Now; item.Error = null;
+            item.State = ItemState.Done;
+            Engine.TryDelete(item.Req.InfoFile); item.Req.InfoFile = null;
+        }
+        else if (item.StopFor == ItemState.Paused || closing) item.State = ItemState.Paused;
+        else { item.Error = error is not null && error.StartsWith("ERROR", StringComparison.Ordinal) ? Engine.Plain(error) : error ?? Engine.Plain(null); item.State = ItemState.Failed; }
+        if (closing) return;
+        Pump(); SaveSoon();
+        Report();
+        if (working.Count == 0) FreshenDaily();   // a newer engine that was waiting for a quiet moment has one now
+        // One quiet word when the work is all in: said for the last thing to end, not for each of a batch.
+        if (working.Count == 0 && !item.Gone && item.State is ItemState.Done or ItemState.Failed && !item.Gone)
+            Ended?.Invoke(item.State == ItemState.Done ? "Download finished" : "A download did not work", item.Title);
+    }
+
+    private double? reported = -1;
+    /// <summary>Tells the taskbar how far along the work in hand is, when that has moved by a whole percent.</summary>
+    private void Report()
+    {
+        double? share = working.Count == 0 ? null : Math.Round(working.Average(i => i.State == ItemState.Finishing ? 1 : i.Fraction), 2);
+        if (share == reported) return;
+        reported = share; Progress?.Invoke(share);
+    }
+
+    private void Tick()
+    {
+        Report();
+        foreach (var item in working)
+        {
+            if (item.State == ItemState.Finishing && item.Resumed) item.State = ItemState.Running;
+            if (item.State != ItemState.Running) continue;
+            item.Tick();
+            // Between the picture and the sound the engine is briefly idle too. "Finishing" is said only when the
+            // download is nearly whole, or the quiet has lasted (a second and a half) when there is no measure.
+            item.Quiet = item.AllDownloaded && !item.IsList && !item.Req.Playlist ? item.Quiet + 1 : 0;
+            if (item.Quiet > 0 && (item.Fraction > 0.97 || item.Quiet >= 6)) { item.Quiet = 0; item.State = ItemState.Finishing; }
+        }
+    }
+
+    /// <summary>The first word on a row.</summary>
+    public void First(DownloadItem item)
+    {
+        if (item.Gone) return;
+        switch (item.State)
+        {
+            case ItemState.Done: Open(item.File, select: false); break;
+            case ItemState.Failed: item.Error = null; item.State = ItemState.Queued; Pump(); break;
+            case ItemState.Paused: if (!working.Contains(item)) { item.State = ItemState.Queued; Pump(); } break;
+            default:
+                item.StopFor = ItemState.Paused;
+                if (item.Proc is { } p) Engine.Kill(p);
+                else if (!working.Contains(item)) item.State = ItemState.Paused;
+                break;
+        }
+        SaveSoon();
+    }
+
+    /// <summary>The second word on a row.</summary>
+    public void Second(DownloadItem item)
+    {
+        if (item.Gone) return;
+        if (item.State == ItemState.Done && item.Second != "Remove") { Open(item.File, select: true); return; }
+        Remove(item);
+    }
+
+    /// <summary>
+    /// Takes a row off the list. If it was still downloading, that is a cancel: its engine is stopped and its working
+    /// folder, which holds only its own half-made files, is deleted. Finished files are never touched.
+    /// </summary>
+    public void Remove(DownloadItem item)
+    {
+        if (item.Gone) return;
+        // From this line on the item cannot be started, saved or counted, though its row takes a moment to fold away.
+        item.Gone = true;
+        item.StopFor ??= ItemState.Failed;
+        if (item.Proc is { } p) Engine.Kill(p);
+        if (item.State != ItemState.Done) { Owe(item.Id, item.Req.Dir); if (!working.Contains(item)) Clean(item); }
+        Engine.TryDelete(item.Req.InfoFile);
+        item.Shown = false;
+        DispatcherTimer.RunOnce(() =>
+        {
+            Items.Remove(item); ListChanged();
+            // Its small picture goes with it: off the disk, and out of memory unless the card above still shows the same one.
+            Engine.TryDelete(Thumbs.PathFor(item.Id));
+            if (item.Thumb is { } picture) { item.Thumb = null; if (picture != Thumb) picture.Dispose(); }
+        }, TimeSpan.FromMilliseconds(320));
+        Pump(); SaveSoon();
+    }
+
+    /// <summary>
+    /// A canceled download's working folder is owed a cleanup. The debt is written down first, so closing the app in the
+    /// next moment cannot leave a hidden folder of half-made video behind with nothing to remember it.
+    /// </summary>
+    private void Owe(string id, string dir) { string debt = id + "|" + dir; if (!saved.Cleanup.Contains(debt)) saved.Cleanup.Add(debt); }
+    private void Clean(DownloadItem item) => Pay(item.Id, item.Req.Dir);
+    private void Pay(string id, string dir)
+    {
+        Owe(id, dir);
+        _ = Task.Run(() => Engine.DeleteStage(new Request { Dir = dir }, id)).ContinueWith(t => Dispatcher.UIThread.Post(() =>
+        {
+            if (t.IsCompletedSuccessfully && t.Result && saved.Cleanup.Remove(id + "|" + dir)) SaveSoon();
+        }), TaskScheduler.Default);
+    }
+    /// <summary>At start: cleanups a past session did not get to.</summary>
+    private void PayDebts()
+    {
+        foreach (string debt in saved.Cleanup.ToArray())
+        {
+            int bar = debt.IndexOf('|');
+            if (bar <= 0 || bar == debt.Length - 1) { saved.Cleanup.Remove(debt); continue; }
+            Pay(debt[..bar], debt[(bar + 1)..]);
+        }
+    }
+
+    private static void Open(string? path, bool select)
+    {
+        if (string.IsNullOrEmpty(path)) return;
+        try
+        {
+            if (select && File.Exists(path)) Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{path}\""))?.Dispose();
+            else if (File.Exists(path) || Directory.Exists(path)) Process.Start(new ProcessStartInfo(path) { UseShellExecute = true })?.Dispose();
+            else if (Path.GetDirectoryName(path) is { } dir && Directory.Exists(dir)) Process.Start(new ProcessStartInfo(dir) { UseShellExecute = true })?.Dispose();
+        }
+        catch (Exception e) when (e is System.ComponentModel.Win32Exception or IOException) { }
+    }
+    public void OpenSaveDir() => Open(saveDir, select: false);
+
+    private bool swept;
+    /// <summary>Row pictures are read from disk after the window is up, off its thread; leftovers of a crash are cleared once.</summary>
+    public void LoadThumbs()
+    {
+        var need = Items.Where(i => i.Thumb is null).ToArray();
+        var cached = Items.Select(i => i.Req.InfoFile).Concat(older.Select(o => o.Req.InfoFile)).OfType<string>().ToHashSet(StringComparer.OrdinalIgnoreCase);
+        if (info?.InfoFile is { } current) cached.Add(current);
+        bool sweep = !swept && !Demo.On; swept = true;
+        if (sweep) PayDebts();
+        if (need.Length == 0 && !sweep) return;
+        _ = Task.Run(() =>
+        {
+            if (sweep) Engine.SweepCache(cached);
+            foreach (var item in need)
+                if (Thumbs.Load(item.Id) is { } picture) Dispatcher.UIThread.Post(() => { if (item.Thumb is null && !item.Gone) item.Thumb = picture; else picture.Dispose(); }, DispatcherPriority.Background);
+        });
+    }
+
+    /// <summary>Made-up rows for pictures of the app.</summary>
+    internal void DemoRows()
+    {
+        Download();
+        var going = Items[0]; going.State = ItemState.Running;
+        going.Feed(Engine.ProgressMark + "downloading|139460608|531628032|NA|7130316");
+        going.Tick();
+        foreach (var (name, label, bytes, days, state) in new[] { ("Lo-fi mix for late work", "Audio only", 61L << 20, 1, ItemState.Done), ("Clip from a post on X", "720p", 9L << 20, 9, ItemState.Done), ("A talk that was taken down", "1080p", 0L, 10, ItemState.Failed) })
+        {
+            var row = new DownloadItem { Title = name, Label = label, Bytes = bytes, When = DateTime.Now.AddDays(-days), Shown = true, Error = "This video is not available." };
+            row.State = state; Items.Add(row);
+        }
+        ListChanged();
+    }
+
+    // ---- settings -----------------------------------------------------------------------------------------------
+
+    private string engineText = "Checking";
+    public string EngineText { get => engineText; private set => Set(ref engineText, value); }
+    private bool engineBusy;
+    public async Task ReadEngine()
+    {
+        if (engineBusy) return;
+        if (Engine.YtDlp is null) { EngineText = "yt-dlp is not on this PC"; return; }
+        try { EngineText = await Engine.VersionAsync() is { } version ? "yt-dlp " + version : "yt-dlp would not answer"; }
+        catch (Exception e) when (e is EngineException or IOException or System.ComponentModel.Win32Exception) { EngineText = "yt-dlp would not start"; }
+    }
+
+    /// <summary>Brings yt-dlp up to its makers' newest. Returns what happened in a few words, or null when it could not look.</summary>
+    private async Task<string?> Freshen()
+    {
+        try
+        {
+            string? have = await Engine.VersionAsync(), newest = await Engine.LatestVersionAsync();
+            if (newest is null) return null;
+            // A copy found elsewhere on the PC is left alone: the app fetches its own and uses that from then on.
+            if (have == newest && Engine.OwnsYtDlp) { Checked(); return "the newest"; }
+            // The engine cannot be replaced while it runs. Today's look is not counted as done, so it comes round
+            // again the moment the last download ends.
+            if (working.Count > 0 || reading is not null) return "a newer one goes in when downloads are done";
+            await Engine.InstallAsync();
+            Checked();
+            return "just updated";
+        }
+        catch (Exception e) when (e is EngineException or IOException or HttpRequestException or OperationCanceledException or System.ComponentModel.Win32Exception or UnauthorizedAccessException or InvalidDataException) { return null; }
+    }
+    private void Checked() { saved.EngineChecked = DateTimeOffset.UtcNow.ToUnixTimeSeconds(); SaveSoon(); }
+
+    public async Task UpdateEngine()
+    {
+        if (engineBusy) return;
+        engineBusy = true; EngineText = "Looking for a newer yt-dlp";
+        string? result = await Freshen();
+        engineBusy = false;
+        if (result is null) { EngineText = "Could not look for an update"; return; }
+        await ReadEngine(); EngineText += ", " + result;
+    }
+
+    /// <summary>Once a day, after the window is up, the app looks for a newer yt-dlp by itself: sites break old ones often.</summary>
+    public async void FreshenDaily()
+    {
+        if (Demo.On || Demo.Checking || engineBusy || closing) return;
+        if (DateTimeOffset.UtcNow.ToUnixTimeSeconds() - saved.EngineChecked < 24 * 3600) return;
+        engineBusy = true;
+        await Freshen();
+        engineBusy = false;
+    }
+
+    public string SignInText => Engine.SignInName;
+    public static readonly string[] SignInOptions = ["Off", "Firefox", "Chrome", "Edge", "Brave", "A cookies file"];
+    /// <summary>Where a sign-in comes from when a site asks for one: "" for none, a browser's name, or "file:" and a path.</summary>
+    public void SetSignIn(string source)
+    {
+        Engine.SignIn = saved.SignIn = source;
+        Raise(nameof(SignInText)); SaveSoon();
+    }
+
+    // ---- keeping -------------------------------------------------------------------------------------------------
+
+    public void SaveSoon() { if (closing) return; saver.Stop(); saver.Start(); }
+
+    private static SavedItem ToSaved(DownloadItem i) => new()
+    {
+        Id = i.Id, Title = i.Title, Label = i.Label, File = i.File, Error = i.Error, Bytes = i.Bytes, State = (int)i.State, Fraction = i.Fraction,
+        When = new DateTimeOffset(i.When).ToUnixTimeSeconds(), Req = i.Req,
+    };
+
+    public void SaveNow()
+    {
+        // History has a limit; work in hand does not. Finished and failed rows past the limit leave the list, the
+        // screen and the disk (their small pictures) together. Anything unfinished is always kept.
+        var live = Items.Where(i => !i.Gone).ToList();
+        int room = Keep;
+        var keep = new List<SavedItem>(Math.Min(live.Count + older.Count, Keep + 8));
+        foreach (var item in live)
+        {
+            bool ended = item.State is ItemState.Done or ItemState.Failed;
+            if (ended && room <= 0)
+            {
+                Items.Remove(item); Engine.TryDelete(Thumbs.PathFor(item.Id));
+                if (item.State == ItemState.Failed) Clean(item);   // whatever it had half-made goes with it
+                if (item.Thumb is { } picture && picture != Thumb) { item.Thumb = null; picture.Dispose(); }
+                continue;
+            }
+            if (ended) room--;
+            keep.Add(ToSaved(item));
+        }
+        var stay = new List<SavedItem>(older.Count);
+        foreach (var s in older)
+        {
+            bool ended = (ItemState)s.State is ItemState.Done or ItemState.Failed;
+            if (ended && room <= 0)
+            {
+                Engine.TryDelete(Thumbs.PathFor(s.Id));
+                if ((ItemState)s.State == ItemState.Failed) Owe(s.Id, s.Req.Dir);   // paid at the next start
+                continue;
+            }
+            if (ended) room--;
+            keep.Add(s); stay.Add(s);
+        }
+        if (stay.Count != older.Count) { older.Clear(); older.AddRange(stay); Raise(nameof(HasOlder)); Raise(nameof(OlderText)); }
+        saved.Items = keep;
+        Store.Save(saved);
+    }
+
+    public void RememberSize(double width, double height) { saved.Width = width; saved.Height = height; }
+    public (double Width, double Height) SavedSize => (saved.Width, saved.Height);
+
+    /// <summary>
+    /// On the way out: nothing new starts, every engine process is stopped (Windows also ends them with the app, see
+    /// Jobs), and the list is written with the interrupted rows as they stand; they come back paused.
+    /// </summary>
+    public void Close()
+    {
+        closing = true;
+        clock.Stop(); typing.Stop(); saver.Stop();
+        reading?.Cancel();
+        if (info?.InfoFile is { } file) Engine.TryDelete(file);
+        foreach (var item in working) { item.StopFor ??= ItemState.Paused; Engine.Kill(item.Proc); }
+        SaveNow();
+    }
+}
+
+/// <summary>Small pictures for the rows: fetched once, shrunk, kept on disk beside the list.</summary>
+public static class Thumbs
+{
+    public static string PathFor(string id) => Path.Combine(Engine.ThumbDir, id + ".jpg");
+
+    public static async Task<Bitmap?> FetchAsync(string url, CancellationToken ct)
+    {
+        try
+        {
+            byte[] bytes = await Net.Http.GetByteArrayAsync(url, ct);
+            return await Task.Run(() => { using var s = new MemoryStream(bytes); return Bitmap.DecodeToWidth(s, 336, BitmapInterpolationMode.MediumQuality); }, ct);
+        }
+        catch (Exception e) when (e is HttpRequestException or IOException or OperationCanceledException or InvalidOperationException or ArgumentException or NotSupportedException) { return null; }
+    }
+
+    public static void Keep(Bitmap picture, string id) => _ = Task.Run(() =>
+    {
+        try { Directory.CreateDirectory(Engine.ThumbDir); picture.Save(PathFor(id), new JpegBitmapEncoderOptions { Quality = 86 }); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidOperationException or ObjectDisposedException) { }
+    });
+
+    public static Bitmap? Load(string id)
+    {
+        try { string p = PathFor(id); if (!File.Exists(p)) return null; using var s = File.OpenRead(p); return Bitmap.DecodeToWidth(s, 168, BitmapInterpolationMode.MediumQuality); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidOperationException or ArgumentException or NotSupportedException) { return null; }
+    }
+}

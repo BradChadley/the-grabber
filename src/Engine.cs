@@ -1,0 +1,696 @@
+using System.Diagnostics;
+using System.IO.Compression;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+
+namespace Grabber;
+
+/// <summary>What the user asked for, kept with the download so it can be paused, resumed and tried again.</summary>
+public sealed class Request
+{
+    public string Url { get; set; } = "";
+    /// <summary>The link's details as yt-dlp read them, so the download does not read the page a second time.</summary>
+    public string? InfoFile { get; set; }
+    /// <summary>0 = sound only, <see cref="Best"/> = the best there is, otherwise the tallest picture wanted.</summary>
+    public int Height { get; set; }
+    /// <summary>Video: "mp4" or "orig". Sound: "mp3", "m4a" or "orig".</summary>
+    public string Type { get; set; } = "mp4";
+    public bool Subs { get; set; }
+    public bool Sponsors { get; set; }
+    public double Start { get; set; }
+    /// <summary>0 = to the end.</summary>
+    public double End { get; set; }
+    public string Dir { get; set; } = "";
+    public bool Playlist { get; set; }
+    public long ExpectBytes { get; set; }
+    /// <summary>Which videos of a list to take, as yt-dlp writes it ("1-3,7"); null = all of them.</summary>
+    public string? Items { get; set; }
+    /// <summary>The chosen videos' own ids. Places in a list can shift between the read and the download; ids cannot,
+    /// so a video that is no longer where it was is skipped instead of another being taken in its place.</summary>
+    public string[]? Ids { get; set; }
+    /// <summary>The site wanted a sign-in for this one, so the chosen browser's sign-in goes along.</summary>
+    public bool SignIn { get; set; }
+    public const int Best = 100000;
+}
+
+public sealed class VideoInfo
+{
+    public string Url = "", Title = "", By = "", ThumbUrl = "", Site = "";
+    public double Duration;
+    public bool IsPlaylist, HasSubs, SignIn;
+    /// <summary>The videos of a playlist, in order, for picking some of them.</summary>
+    public readonly List<(string Id, string Title, double Duration)> Entries = [];
+    public int Count;
+    public string? InfoFile;
+    /// <summary>More than one link pasted at once: nothing is read ahead, each is fetched when its turn comes.</summary>
+    public string[]? Batch;
+    public readonly List<(int Height, long Bytes, bool Avc, bool Exact, double Fps)> Video = [];
+    public long AudioBytes;
+}
+
+public sealed class EngineException(string message, string? raw = null) : Exception(message)
+{
+    /// <summary>The engine's own error line, for deciding what to do about it.</summary>
+    public string? Raw { get; } = raw;
+}
+
+/// <summary>Finds yt-dlp and its helpers, and builds every command line the app runs.</summary>
+public static class Engine
+{
+    public static readonly string DataDir = Environment.GetEnvironmentVariable("GRAB_DATA") is { Length: > 0 } custom ? custom
+        : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "TheGrabber");
+    // The engine is a program, not the user's data: it stays in the one real place even when a check points the data elsewhere.
+    public static readonly string BinDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "TheGrabber", "bin");
+    public static readonly string CacheDir = Path.Combine(DataDir, "cache");
+    public static readonly string ThumbDir = Path.Combine(DataDir, "thumbs");
+    // The unpacked build: the same yt-dlp, but it does not unpack itself on every start (measured 0.47 s against 1.3 s).
+    public const string YtDlpDownload = "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_win.zip";
+    public const string YtDlpLatest = "https://github.com/yt-dlp/yt-dlp/releases/latest";
+    // The ffmpeg build yt-dlp's own makers publish for it.
+    public const string FfmpegDownload = "https://github.com/yt-dlp/FFmpeg-Builds/releases/latest/download/ffmpeg-master-latest-win64-gpl.zip";
+    private static readonly string YtDlpDir = Path.Combine(BinDir, "yt-dlp");
+
+    // ---- signing in ----------------------------------------------------------------------------------------------
+
+    /// <summary>Where a sign-in comes from when a site asks for one: "", a browser's name, or "file:" and a cookies file.</summary>
+    public static string SignIn = "";
+    public static string SignInName => SignIn.Length == 0 ? "Off" : SignIn.StartsWith("file:", StringComparison.Ordinal) ? Path.GetFileName(SignIn[5..]) : char.ToUpperInvariant(SignIn[0]) + SignIn[1..];
+
+    /// <summary>
+    /// The arguments that carry the sign-in. A cookies file is never handed over itself: yt-dlp writes its cookie jar
+    /// back to the file it is given, so each run gets its own copy (returned in <paramref name="copy"/>, to be deleted
+    /// when the run ends) and the user's export is only ever read.
+    /// </summary>
+    private static string[] CookieArgs(out string? copy)
+    {
+        copy = null;
+        if (SignIn.Length == 0) return [];
+        if (!SignIn.StartsWith("file:", StringComparison.Ordinal)) return ["--cookies-from-browser", SignIn];
+        try
+        {
+            Directory.CreateDirectory(CacheDir);
+            string temp = Path.Combine(CacheDir, "cookies-" + Guid.NewGuid().ToString("N") + ".txt");
+            File.Copy(SignIn[5..], temp, true);
+            File.SetAttributes(temp, FileAttributes.Normal);   // a read-only export must not make the copy read-only
+            copy = temp;
+            return ["--cookies", temp];
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return []; }
+    }
+
+    /// <summary>The site itself would not serve this without a sign-in (not a proxy asking, not a cookie that would not load).</summary>
+    public static bool WantsSignIn(string? error)
+    {
+        if (error is null || CookieTrouble(error) || error.Contains("proxy", StringComparison.OrdinalIgnoreCase)) return false;
+        bool Has(string s) => error.Contains(s, StringComparison.OrdinalIgnoreCase);
+        return Has("confirm your age") || Has("Sign in to") || Has("login required") || Has("members-only") || Has("log in to") || Has("need to log in") || Has("only available for registered") || Has("Use --cookies");
+    }
+    /// <summary>The browser's sign-in could not be read at all (the browser is open, or it locks its cookies away).</summary>
+    public static bool CookieTrouble(string? error)
+    {
+        if (error is null) return false;
+        bool Has(string s) => error.Contains(s, StringComparison.OrdinalIgnoreCase);
+        return Has("DPAPI") || (Has("cookie") && (Has("database") || Has("decrypt") || Has("could not find") || Has("could not copy") || Has("failed to")));
+    }
+
+    // ---- finding and starting the engine --------------------------------------------------------------------------
+
+    private static string? ytDlp, ffmpegDir, deno;
+    private static bool looked;
+    /// <summary>Held while the engine is started and while its folder is swapped for a newer one, so neither happens in the middle of the other.</summary>
+    private static readonly object swap = new();
+
+    private static void Look()
+    {
+        if (looked) return;
+        lock (swap)
+        {
+            // An update that was cut off between its two moves left the working engine under its old name: put it back.
+            try { if (!File.Exists(Path.Combine(YtDlpDir, "yt-dlp.exe")) && File.Exists(Path.Combine(YtDlpDir + ".old", "yt-dlp.exe"))) { if (Directory.Exists(YtDlpDir)) Directory.Delete(YtDlpDir, true); Directory.Move(YtDlpDir + ".old", YtDlpDir); } }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+            ytDlp = Find("yt-dlp.exe", null, YtDlpDir, BinDir);
+            // ffmpeg is only whole with ffprobe beside it.
+            ffmpegDir = Find("ffmpeg.exe", "ffprobe.exe", BinDir) is { } f ? Path.GetDirectoryName(f) : null;
+            deno = Find("deno.exe", null, BinDir);
+            looked = true;
+        }
+    }
+    public static void LookAgain() => looked = false;
+    public static string? YtDlp { get { Look(); return ytDlp; } }
+    public static bool HasFfmpeg { get { Look(); return ffmpegDir is not null; } }
+    /// <summary>True when the engine in use is this app's own copy, not one found elsewhere on the PC.</summary>
+    public static bool OwnsYtDlp => YtDlp is { } path && path.StartsWith(BinDir, StringComparison.OrdinalIgnoreCase);
+
+    private static string? Find(string exe, string? beside, params string[] first)
+    {
+        foreach (var dir in first.Concat((Environment.GetEnvironmentVariable("PATH") ?? "").Split(';', StringSplitOptions.RemoveEmptyEntries)))
+        {
+            try
+            {
+                var p = Path.Combine(dir.Trim(), exe);
+                // More than a few bytes: a download that was cut short does not count as the program.
+                if (File.Exists(p) && (beside is null || File.Exists(Path.Combine(dir.Trim(), beside)))) return p;
+            }
+            catch (ArgumentException) { }
+        }
+        return null;
+    }
+
+    public static Process Start(IEnumerable<string> args)
+    {
+        Look();
+        lock (swap)
+        {
+            var psi = new ProcessStartInfo(ytDlp is { } exe && File.Exists(exe) ? exe : throw new EngineException("The download engine (yt-dlp) is missing."))
+            {
+                UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true,
+                StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8,
+            };
+            psi.Environment["PYTHONUTF8"] = "1";
+            psi.Environment["PYTHONIOENCODING"] = "utf-8";
+            foreach (var a in (string[])["--ignore-config", "--color", "never", "--no-warnings", "--encoding", "utf-8"]) psi.ArgumentList.Add(a);
+            if (ffmpegDir is not null) { psi.ArgumentList.Add("--ffmpeg-location"); psi.ArgumentList.Add(ffmpegDir); }
+            if (deno is not null) { psi.ArgumentList.Add("--js-runtimes"); psi.ArgumentList.Add("deno:" + deno); }
+            foreach (var a in args) psi.ArgumentList.Add(a);
+            var p = Process.Start(psi) ?? throw new EngineException("The download engine would not start.");
+            Jobs.Adopt(p);
+            return p;
+        }
+    }
+
+    public static void Kill(Process? p)
+    {
+        try { if (p is { HasExited: false }) p.Kill(entireProcessTree: true); }
+        catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception or NotSupportedException or AggregateException) { }
+    }
+
+    /// <summary>Runs yt-dlp to the end and hands back what it printed.</summary>
+    public static async Task<(int Code, string Out, string Err)> RunAsync(IEnumerable<string> args, CancellationToken ct = default)
+    {
+        using var p = Start(args);
+        try
+        {
+            var err = p.StandardError.ReadToEndAsync(ct);
+            string text = await p.StandardOutput.ReadToEndAsync(ct);
+            await p.WaitForExitAsync(ct);
+            return (p.ExitCode, text, await err);
+        }
+        catch (Exception) { Kill(p); throw; }
+    }
+
+    // ---- reading a link -------------------------------------------------------------------------------------------
+
+    /// <summary>Reads a link: title, length, picture, and which sizes exist.</summary>
+    public static async Task<VideoInfo> ProbeAsync(string url, CancellationToken ct, bool signIn = false)
+    {
+        Directory.CreateDirectory(CacheDir);
+        string file = Path.Combine(CacheDir, Guid.NewGuid().ToString("N") + ".json");
+        string? cookies = null;
+        try
+        {
+            string[] sign = signIn ? CookieArgs(out cookies) : [];
+            using var p = Start([.. sign, "-J", "--flat-playlist", "--no-playlist", "--", url]);
+            string errors;
+            try
+            {
+                var err = p.StandardError.ReadToEndAsync(ct);
+                await using (var to = File.Create(file)) await p.StandardOutput.BaseStream.CopyToAsync(to, ct);
+                await p.WaitForExitAsync(ct);
+                errors = await err;
+            }
+            // Whatever stops the read (a new link, a full drive), the engine is stopped with it and its half-file removed.
+            catch (Exception) { Kill(p); TryDelete(file); throw; }
+            if (p.ExitCode != 0 || new FileInfo(file).Length < 2) { TryDelete(file); string? raw = FirstThat(errors, WantsSignIn) ?? LastError(errors); throw new EngineException(Plain(raw), raw); }
+            try
+            {
+                var info = await Task.Run(() => Parse(file, url), ct);
+                info.SignIn = signIn;
+                // A playlist's details are not reused. Nor are details read while signed in: they can carry the session
+                // inside them, and must not outlive the run or a later "Off" in Settings. The download reads the page again.
+                if (info.IsPlaylist || signIn) TryDelete(file); else info.InfoFile = file;
+                return info;
+            }
+            catch (Exception e) when (e is JsonException or KeyNotFoundException or InvalidOperationException) { TryDelete(file); throw new EngineException("That link could not be read."); }
+            catch (OperationCanceledException) { TryDelete(file); throw; }
+        }
+        finally { TryDelete(cookies); }
+    }
+
+    private static VideoInfo Parse(string file, string url)
+    {
+        using var stream = File.OpenRead(file);
+        using var doc = JsonDocument.Parse(stream);
+        var root = doc.RootElement;
+        var info = new VideoInfo
+        {
+            Url = url,
+            Title = Str(root, "title") ?? "Untitled",
+            By = Str(root, "channel") ?? Str(root, "uploader") ?? Str(root, "playlist_uploader") ?? "",
+            ThumbUrl = Str(root, "thumbnail") ?? "",
+            Site = Str(root, "extractor_key") ?? Str(root, "extractor") ?? "",
+            Duration = Num(root, "duration"),
+        };
+        if (Str(root, "_type") == "playlist")
+        {
+            info.IsPlaylist = true;
+            info.Count = (int)Num(root, "playlist_count");
+            if (root.TryGetProperty("entries", out var entries) && entries.ValueKind == JsonValueKind.Array)
+            {
+                if (info.Count == 0) info.Count = entries.GetArrayLength();
+                foreach (var entry in entries.EnumerateArray()) info.Entries.Add((Str(entry, "id") ?? "", Str(entry, "title") ?? "Untitled", Num(entry, "duration")));
+                // A playlist has no picture of its own; the first video's small one stands in.
+                if (info.ThumbUrl.Length == 0 && entries.GetArrayLength() > 0 && entries[0].TryGetProperty("thumbnails", out var thumbs) && thumbs.ValueKind == JsonValueKind.Array && thumbs.GetArrayLength() > 0)
+                    info.ThumbUrl = Str(thumbs[thumbs.GetArrayLength() - 1], "url") ?? "";
+            }
+            return info;
+        }
+        info.HasSubs = HasEnglish(root, "subtitles") || HasEnglish(root, "automatic_captions");
+        if (root.TryGetProperty("formats", out var formats) && formats.ValueKind == JsonValueKind.Array)
+            foreach (var f in formats.EnumerateArray())
+            {
+                string v = Str(f, "vcodec") ?? "none", a = Str(f, "acodec") ?? "none";
+                long bytes = (long)Num(f, "filesize");
+                // A size the site stated outright beats one worked out from a bitrate, which often runs high.
+                bool exact = bytes > 0;
+                if (bytes == 0) bytes = (long)Num(f, "filesize_approx");
+                if (bytes == 0) bytes = (long)(Num(f, "tbr") * 125 * info.Duration);
+                int height = (int)Num(f, "height");
+                if (v != "none" && height > 0) info.Video.Add((height, bytes, v.StartsWith("avc", StringComparison.Ordinal), exact, Num(f, "fps")));
+                else if (v == "none" && a != "none" && bytes > info.AudioBytes) info.AudioBytes = bytes;
+            }
+        return info;
+    }
+
+    private static bool HasEnglish(JsonElement root, string name)
+    {
+        if (!root.TryGetProperty(name, out var subs) || subs.ValueKind != JsonValueKind.Object) return false;
+        foreach (var lang in subs.EnumerateObject()) if (lang.Name == "en" || lang.Name.StartsWith("en-", StringComparison.Ordinal)) return true;
+        return false;
+    }
+    private static string? Str(JsonElement e, string name) => e.ValueKind == JsonValueKind.Object && e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
+    private static double Num(JsonElement e, string name) => e.ValueKind == JsonValueKind.Object && e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.Number ? v.GetDouble() : 0;
+
+    /// <summary>Reads a name the engine printed as JSON text (so a line break or a bar inside it cannot split the record).</summary>
+    public static string? Unquote(string json)
+    {
+        try { using var doc = JsonDocument.Parse(json); return doc.RootElement.ValueKind == JsonValueKind.String ? doc.RootElement.GetString() : null; }
+        catch (JsonException) { return null; }
+    }
+
+    // ---- downloading ----------------------------------------------------------------------------------------------
+
+    public const string ProgressMark = "GRAB|", TitleMark = "GRABT|", ListMark = "GRABL|", FileMark = "GRABF|";
+
+    /// <summary>The command line for a download. <paramref name="cookies"/> is a private copy of the cookies file, if one was made; delete it when the run ends.</summary>
+    public static List<string> DownloadArgs(Request r, string stage, bool useInfo, out string? cookies)
+    {
+        cookies = null;
+        var a = new List<string>
+        {
+            "--newline", "--progress", "--no-simulate", "--no-playlist", "--concurrent-fragments", "4",
+            "--progress-template", "download:" + ProgressMark + "%(progress.status)s|%(progress.downloaded_bytes)s|%(progress.total_bytes)s|%(progress.total_bytes_estimate)s|%(progress.speed)s",
+            // Names are printed as JSON text, so a title with a line break or a bar in it stays one record.
+            "--print", "before_dl:" + TitleMark + "%(playlist_autonumber|0)s|%(n_entries|0)s|%(title)j",
+            "--print", "before_dl:" + ListMark + "%(playlist_title|)j",
+            "--print", "after_move:" + FileMark + "%(filepath)j",
+            "-P", stage,
+            // One name for everything: a lone video is "Title.mp4"; inside a list each gets its place in the list first
+            // ("3 - Title.mp4"), which keeps the order and keeps two videos with one title apart. Whether a link is a
+            // list is not always known ahead (links queued unread), so the name works either way.
+            "-o", "%(playlist_index&{} - |)s%(title).180B.%(ext)s",
+        };
+        if (r.SignIn) a.AddRange(CookieArgs(out cookies));
+        if (r.Items is { Length: > 0 }) a.AddRange(["--playlist-items", r.Items]);
+        // The picked videos by their own ids as well (see Request.Ids). Very long lists skip this to keep the command line sane.
+        if (r.Ids is { Length: > 0 and <= 1500 } ids && ids.All(id => id.Length > 0))
+            a.AddRange(["--match-filters", "id~='^(" + string.Join('|', ids.Select(Regex.Escape)) + ")$'"]);
+        if (r.Height == 0)
+        {
+            a.AddRange(["-x", "-f", r.Type == "m4a" ? "ba[ext=m4a]/ba/b" : "ba/b"]);
+            if (r.Type != "orig") a.AddRange(["--audio-format", r.Type, "--audio-quality", "0", "--embed-thumbnail", "--embed-metadata"]);
+        }
+        else
+        {
+            bool best = r.Height >= Request.Best;
+            string height = best ? "height" : "height:" + r.Height, cap = $"[height<={r.Height}]";
+            // A size is a ceiling, not a wish: nothing taller is taken. Only when the site has nothing that small
+            // (possible for links queued unread) does the smallest it has stand in.
+            a.AddRange(["-f", best ? "bv*+ba/b" : $"bv*{cap}+ba/b{cap}/wv*+ba/w"]);
+            // MP4 that plays everywhere: at the size asked for, prefer the picture and sound kinds every player knows,
+            // and put the result in an MP4 even when the site hands over one ready-made file of another kind.
+            if (r.Type == "mp4") a.AddRange(["-S", height + ",vcodec:h264,acodec:aac", "--merge-output-format", "mp4", "--remux-video", "mp4"]);
+            else a.AddRange(["-S", height]);
+            if (r.Subs) a.AddRange(["--embed-subs", "--write-subs", "--write-auto-subs", "--sub-langs", "en.*,en"]);
+        }
+        if (r.Sponsors) a.AddRange(["--sponsorblock-remove", "sponsor"]);
+        if (r.Start > 0 || r.End > 0)
+            a.AddRange(["--download-sections", $"*{r.Start:0.##}-{(r.End > 0 ? r.End.ToString("0.##") : "inf")}", "--force-keyframes-at-cuts"]);
+        if (useInfo && r.InfoFile is not null) a.AddRange(["--load-info-json", r.InfoFile]);
+        else a.AddRange(["--", r.Url]);
+        return a;
+    }
+
+    public static string? LastError(string errors)
+    {
+        string? last = null;
+        foreach (var line in errors.Split('\n')) if (line.StartsWith("ERROR", StringComparison.Ordinal)) last = line.Trim();
+        return last;
+    }
+    private static string? FirstThat(string errors, Func<string?, bool> test)
+    {
+        foreach (var line in errors.Split('\n')) if (line.StartsWith("ERROR", StringComparison.Ordinal) && test(line)) return line.Trim();
+        return null;
+    }
+
+    /// <summary>Whether a failed try that used saved link details is worth one fresh try: only when the details look stale.</summary>
+    public static bool LooksStale(string? error) => error is not null && (error.Contains("HTTP Error", StringComparison.OrdinalIgnoreCase)
+        || error.Contains("Unable to download", StringComparison.OrdinalIgnoreCase) || error.Contains("fragment", StringComparison.OrdinalIgnoreCase)
+        || error.Contains("expired", StringComparison.OrdinalIgnoreCase) || error.Contains("info", StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>Turns yt-dlp's error line into a sentence for a person.</summary>
+    public static string Plain(string? error)
+    {
+        if (string.IsNullOrWhiteSpace(error)) return "Something went wrong and the engine did not say what.";
+        bool Has(string s) => error.Contains(s, StringComparison.OrdinalIgnoreCase);
+        if (Has("Unsupported URL") || Has("is not a valid URL")) return "This site or link is not supported.";
+        if (SignIn.Length > 0 && CookieTrouble(error)) return $"Could not read the sign-in from {SignInName}. Close that browser fully and try again, or pick Firefox or a cookies file in Settings.";
+        if (WantsSignIn(error)) return SignIn.Length == 0 ? "This one needs a sign-in. Choose where yours is in Settings, under Sign in with." : $"The site still wants a sign-in. Check that you are signed in there in {SignInName}.";
+        if (Has("Private video")) return "This video is private.";
+        if (Has("Video unavailable") || Has("has been removed") || Has("not available")) return "This video is not available.";
+        if (Has("HTTP Error 404") || Has("HTTP Error 410")) return "Nothing was found at that link.";
+        if (Has("HTTP Error 403")) return "The site refused the request.";
+        if (Has("getaddrinfo") || Has("timed out") || Has("Unable to download webpage") || Has("Connection") || Has("Temporary failure")) return "Could not reach the site. Check the connection and try again.";
+        if (Has("ffmpeg") && Has("not found")) return "ffmpeg is missing, so the file could not be finished.";
+        if (Has("No space left")) return "The drive is full.";
+        if (Has("HTTP Error 429")) return "The site is turning requests away for now. Try again in a while.";
+        // "ERROR: [youtube] abc123: Some reason" -> "Some reason"
+        string text = error.StartsWith("ERROR:", StringComparison.Ordinal) ? error[6..].Trim() : error;
+        if (text.StartsWith('[') && text.IndexOf("]: ", StringComparison.Ordinal) is > 0 and var end) text = text[(end + 3)..];
+        else if (text.StartsWith('[') && text.IndexOf(": ", StringComparison.Ordinal) is > 0 and var colon) text = text[(colon + 2)..];
+        int stop = text.IndexOfAny(['\r', '\n']);
+        if (stop > 0) text = text[..stop];
+        return text.Length > 160 ? text[..160] + "…" : text;
+    }
+
+    // ---- getting and renewing the engine --------------------------------------------------------------------------
+
+    private static Task? installing, installingFfmpeg;
+    private static readonly object installs = new();
+
+    /// <summary>
+    /// Fetches yt-dlp from its makers, or replaces it with their newest. Everyone who asks while one fetch is under way
+    /// shares it. The engine in place stays usable throughout: the new one is downloaded and unpacked beside it, checked,
+    /// and only then swapped in, in a moment during which nothing can start the engine. If the swap cannot finish (the
+    /// engine is running), the old one is put back.
+    /// </summary>
+    public static Task InstallAsync()
+    {
+        lock (installs) return installing is { IsCompleted: false } ? installing : installing = Task.Run(async () =>
+        {
+            Directory.CreateDirectory(BinDir);
+            string zip = Path.Combine(BinDir, "yt-dlp.zip.part"), fresh = YtDlpDir + ".new", old = YtDlpDir + ".old";
+            using (var limit = new CancellationTokenSource(TimeSpan.FromMinutes(10))) await Fetch(YtDlpDownload, zip, null, limit.Token);
+            if (Directory.Exists(fresh)) Directory.Delete(fresh, true);
+            ZipFile.ExtractToDirectory(zip, fresh);
+            TryDelete(zip);
+            string exe = Path.Combine(fresh, "yt-dlp.exe");
+            if (!File.Exists(exe) || new FileInfo(exe).Length < 1 << 20) { Directory.Delete(fresh, true); throw new IOException("The download did not hold yt-dlp."); }
+            lock (swap)
+            {
+                if (Directory.Exists(old)) Directory.Delete(old, true);
+                bool had = Directory.Exists(YtDlpDir);
+                // If the engine is running, Windows refuses this move and nothing has changed.
+                if (had) Directory.Move(YtDlpDir, old);
+                try { Directory.Move(fresh, YtDlpDir); }
+                catch (Exception) { if (had && !Directory.Exists(YtDlpDir)) Directory.Move(old, YtDlpDir); throw; }
+                looked = false;
+            }
+            try { if (Directory.Exists(old)) Directory.Delete(old, true); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+            TryDelete(Path.Combine(BinDir, "yt-dlp.exe"));   // the older single-file build, now unused
+        });
+    }
+
+    /// <summary>
+    /// Fetches ffmpeg and ffprobe for a PC that has neither. A big download (well over 100 MB), so it reports how far
+    /// along it is. Both are unpacked under other names, checked, and only then given their real names together, so a
+    /// download cut short can never leave half a program that looks whole.
+    /// </summary>
+    public static Task InstallFfmpegAsync(IProgress<double>? progress)
+    {
+        lock (installs) return installingFfmpeg is { IsCompleted: false } ? installingFfmpeg : installingFfmpeg = Task.Run(async () =>
+        {
+            Directory.CreateDirectory(BinDir);
+            string zip = Path.Combine(BinDir, "ffmpeg.zip.part");
+            string[] names = ["ffmpeg.exe", "ffprobe.exe"];
+            using (var limit = new CancellationTokenSource(TimeSpan.FromMinutes(30))) await Fetch(FfmpegDownload, zip, progress, limit.Token);
+            try
+            {
+                using (var archive = ZipFile.OpenRead(zip))
+                    foreach (var entry in archive.Entries)
+                        if (names.Contains(entry.Name)) entry.ExtractToFile(Path.Combine(BinDir, entry.Name + ".new"), true);
+                if (names.Any(n => !File.Exists(Path.Combine(BinDir, n + ".new")) || new FileInfo(Path.Combine(BinDir, n + ".new")).Length < 1 << 20))
+                    throw new IOException("The download did not hold ffmpeg.");
+                lock (swap) { foreach (string n in names) File.Move(Path.Combine(BinDir, n + ".new"), Path.Combine(BinDir, n), true); looked = false; }
+            }
+            finally { TryDelete(zip); foreach (string n in names) TryDelete(Path.Combine(BinDir, n + ".new")); }
+        });
+    }
+
+    private static async Task Fetch(string url, string file, IProgress<double>? progress, CancellationToken ct)
+    {
+        using var response = await Net.Http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct);
+        response.EnsureSuccessStatusCode();
+        long total = response.Content.Headers.ContentLength ?? 0, done = 0;
+        await using var from = await response.Content.ReadAsStreamAsync(ct);
+        await using var to = File.Create(file);
+        var buffer = new byte[1 << 16]; int n, last = -1;
+        while ((n = await from.ReadAsync(buffer, ct)) > 0)
+        {
+            await to.WriteAsync(buffer.AsMemory(0, n), ct);
+            done += n;
+            if (progress is not null && total > 0 && (int)(done * 100 / total) is var percent && percent != last) { last = percent; progress.Report(done / (double)total); }
+        }
+        if (total > 0 && done != total) throw new IOException("The download was cut short.");
+    }
+
+    /// <summary>The newest yt-dlp its makers have published, read from where their "latest" page lands.</summary>
+    public static async Task<string?> LatestVersionAsync()
+    {
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        using var request = new HttpRequestMessage(HttpMethod.Head, YtDlpLatest);
+        using var response = await Net.Http.SendAsync(request, limit.Token);
+        if (!response.IsSuccessStatusCode) return null;
+        string? landed = response.RequestMessage?.RequestUri?.AbsolutePath;
+        int at = landed?.LastIndexOf("/tag/", StringComparison.Ordinal) ?? -1;
+        return at >= 0 ? landed![(at + 5)..].Trim('/') : null;
+    }
+
+    public static async Task<string?> VersionAsync()
+    {
+        if (YtDlp is null) return null;
+        var (code, text, _) = await RunAsync(["--version"]);
+        return code == 0 ? text.Trim() : null;
+    }
+
+    // ---- where a download's files live ---------------------------------------------------------------------------
+
+    public const string StagePrefix = ".grabbing-";
+    private const string StageMark = ".the-grabber";
+
+    /// <summary>
+    /// A download's own working folder: hidden, inside the folder its file will end up in, named with the download's
+    /// whole id and holding a small marker file with that id. The path is always worked out from those two, never
+    /// taken on trust from the saved list.
+    /// </summary>
+    public static string StagePath(Request r, string id) => Path.Combine(Path.GetFullPath(r.Dir), StagePrefix + id);
+
+    /// <summary>
+    /// True only for a folder this app made for this very download: the expected name in the expected place, a real
+    /// folder (not a link to somewhere else), with the marker inside. Anything else is left strictly alone.
+    /// </summary>
+    public static bool OwnsStage(Request r, string id)
+    {
+        try
+        {
+            var stage = new DirectoryInfo(StagePath(r, id));
+            if (!stage.Exists || stage.Attributes.HasFlag(FileAttributes.ReparsePoint) || stage.LinkTarget is not null) return false;
+            string mark = Path.Combine(stage.FullName, StageMark);
+            return File.Exists(mark) && File.ReadAllText(mark).Trim() == id;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException) { return false; }
+    }
+
+    /// <summary>Makes the working folder, or takes up the one this download left when it was paused. Returns its path.</summary>
+    public static string MakeStage(Request r, string id)
+    {
+        string stage = StagePath(r, id);
+        if (Directory.Exists(stage))
+        {
+            if (OwnsStage(r, id)) return stage;
+            throw new IOException("A folder with this download's working name is already there and is not its own.");
+        }
+        var made = Directory.CreateDirectory(stage);
+        File.WriteAllText(Path.Combine(stage, StageMark), id);
+        try { made.Attributes |= FileAttributes.Hidden; } catch (IOException) { }
+        return stage;
+    }
+
+    /// <summary>Removes a download's working folder and what is in it, once it is proven to be that. True when nothing is left to remove.</summary>
+    public static bool DeleteStage(Request r, string id)
+    {
+        if (!Directory.Exists(StagePath(r, id))) return true;
+        if (!OwnsStage(r, id)) return true;   // not ours: nothing for us to do, and nothing we will touch
+        for (int attempt = 0; attempt < 8; attempt++)
+        {
+            try { Directory.Delete(StagePath(r, id), true); return true; }
+            // A just-stopped engine can hold its files a moment longer.
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { Thread.Sleep(250); }
+        }
+        return false;
+    }
+
+    private static bool Leftover(string path) => path.EndsWith(".part", StringComparison.OrdinalIgnoreCase) || path.EndsWith(".ytdl", StringComparison.OrdinalIgnoreCase)
+        || string.Equals(Path.GetFileName(path), StageMark, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// A finished download leaves its working folder: what was made there moves beside the user's other files under a
+    /// name that is free ("Title (2).mp4" when "Title.mp4" is taken), so nothing already there is touched or mistaken
+    /// for it. A list's videos stay together: the working folder itself becomes the list's folder, in one step.
+    /// <paramref name="stop"/> is asked once, just before anything is made visible; after that the delivery is carried through.
+    /// Returns what to open, or an error when nothing was made.
+    /// </summary>
+    public static (string? File, long Bytes, string? Error) Deliver(Request r, string id, string? announced, string? listName, Func<bool> stop)
+    {
+        const string nothing = "The engine finished but made no file.";
+        if (!OwnsStage(r, id)) return (null, 0, nothing);
+        string stage = StagePath(r, id);
+        var made = Directory.EnumerateFiles(stage).Where(f => !Leftover(f)).ToList();
+        if (made.Count == 0) return (null, 0, nothing);
+        Directory.CreateDirectory(r.Dir);
+        if (stop()) return (null, 0, "Canceled.");
+
+        if (listName is not null)
+        {
+            foreach (string junk in Directory.EnumerateFiles(stage).Where(Leftover)) TryDelete(junk);
+            string home = MoveFree(stage, Path.Combine(r.Dir, Clean(listName)), folder: true);
+            try { new DirectoryInfo(home).Attributes &= ~FileAttributes.Hidden; } catch (IOException) { }
+            return (home, 0, null);
+        }
+
+        string? main = null, largest = null; long most = -1;
+        foreach (string from in made)
+        {
+            string to = MoveFree(from, Path.Combine(r.Dir, Path.GetFileName(from)), folder: false);
+            long size = new FileInfo(to).Length;
+            if (size > most) { most = size; largest = to; }
+            if (announced is not null && string.Equals(Path.GetFileName(announced), Path.GetFileName(from), StringComparison.OrdinalIgnoreCase)) main = to;
+        }
+        DeleteStage(r, id);
+        // Several loose files with no list behind them: the folder is the thing to open.
+        if (made.Count > 1) return (r.Dir, 0, null);
+        main ??= largest;
+        return (main, main is not null && File.Exists(main) ? new FileInfo(main).Length : 0, null);
+    }
+
+    /// <summary>Moves to the wanted name, or the next free one. Never onto something that is there: if another download takes the name first, the next is tried.</summary>
+    private static string MoveFree(string from, string wanted, bool folder)
+    {
+        string dir = Path.GetDirectoryName(wanted)!, name = folder ? Path.GetFileName(wanted) : Path.GetFileNameWithoutExtension(wanted), ext = folder ? "" : Path.GetExtension(wanted);
+        for (int n = 1; ; n++)
+        {
+            string to = n == 1 ? wanted : Path.Combine(dir, $"{name} ({n}){ext}");
+            if (File.Exists(to) || Directory.Exists(to)) continue;
+            try { if (folder) Directory.Move(from, to); else File.Move(from, to, overwrite: false); return to; }
+            catch (IOException) when (n < 500 && (File.Exists(to) || Directory.Exists(to))) { }   // taken in the meantime: try the next
+        }
+    }
+
+    private static readonly string[] Reserved = ["CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9"];
+    /// <summary>A list's title as a folder name Windows accepts; "Playlist" when nothing usable is left of it.</summary>
+    private static string Clean(string name)
+    {
+        var bad = Path.GetInvalidFileNameChars();
+        string clean = new string(name.Select(c => Array.IndexOf(bad, c) >= 0 ? ' ' : c).ToArray()).Trim().TrimEnd('.', ' ');
+        if (clean.Length > 100) clean = clean[..100].Trim().TrimEnd('.', ' ');
+        if (clean.Length == 0) return "Playlist";
+        return Reserved.Contains(clean.Split('.')[0], StringComparer.OrdinalIgnoreCase) ? "_" + clean : clean;
+    }
+
+    /// <summary>Clears what a crash can leave in the cache: link details no download still needs, and any private copy of a cookies file.</summary>
+    public static void SweepCache(HashSet<string> needed)
+    {
+        try
+        {
+            foreach (string file in Directory.EnumerateFiles(CacheDir, "*.json")) if (!needed.Contains(file)) TryDelete(file);
+            foreach (string file in Directory.EnumerateFiles(CacheDir, "cookies-*.txt")) TryDelete(file);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+    }
+
+    public static void TryDelete(string? file)
+    {
+        try { if (!string.IsNullOrEmpty(file)) File.Delete(file); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+    }
+}
+
+/// <summary>
+/// Ties every engine process to this app: Windows ends them when the app goes, however it goes (closed, crashed, ended
+/// from Task Manager). The app also stops them itself on the way out; this is the net under that. It holds from the
+/// moment a process is adopted, which is right after it starts.
+/// </summary>
+internal static partial class Jobs
+{
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Limits
+    {
+        public long PerProcessUserTimeLimit, PerJobUserTimeLimit;
+        public uint LimitFlags;
+        public nuint MinimumWorkingSetSize, MaximumWorkingSetSize;
+        public uint ActiveProcessLimit;
+        public nuint Affinity;
+        public uint PriorityClass, SchedulingClass;
+        public ulong Io1, Io2, Io3, Io4, Io5, Io6;
+        public nuint ProcessMemoryLimit, JobMemoryLimit, PeakProcessMemoryUsed, PeakJobMemoryUsed;
+    }
+
+    [LibraryImport("kernel32.dll", EntryPoint = "CreateJobObjectW")] private static partial nint CreateJobObject(nint attributes, nint name);
+    [LibraryImport("kernel32.dll")] [return: MarshalAs(UnmanagedType.Bool)] private static partial bool SetInformationJobObject(nint job, int kind, ref Limits info, uint length);
+    [LibraryImport("kernel32.dll")] [return: MarshalAs(UnmanagedType.Bool)] private static partial bool AssignProcessToJobObject(nint job, nint process);
+    [LibraryImport("kernel32.dll")] [return: MarshalAs(UnmanagedType.Bool)] private static partial bool CloseHandle(nint handle);
+
+    private static nint job;
+    private static bool tried;
+    private static readonly object gate = new();
+    /// <summary>False when Windows would not set the job up or take a process into it; the app's own stop on close is then the only guard.</summary>
+    public static bool Holding { get; private set; }
+
+    public static void Adopt(Process p)
+    {
+        try
+        {
+            lock (gate)
+            {
+                if (!tried)
+                {
+                    tried = true;
+                    nint made = CreateJobObject(0, 0);
+                    var limits = new Limits { LimitFlags = 0x2000 };   // end the job's processes when its last handle closes
+                    if (made != 0 && SetInformationJobObject(made, 9, ref limits, (uint)Marshal.SizeOf<Limits>())) job = made;
+                    else if (made != 0) CloseHandle(made);   // a job without the rule would promise what it cannot keep
+                }
+            }
+            Holding = job != 0 && AssignProcessToJobObject(job, p.Handle);
+        }
+        catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception) { Holding = false; }
+    }
+}
+
+public static class Net
+{
+    private static HttpClient? http;
+    /// <summary>Made on first use, so a start with nothing to fetch never loads the network stack.</summary>
+    public static HttpClient Http => http ??= new HttpClient(new SocketsHttpHandler { PooledConnectionIdleTimeout = TimeSpan.FromSeconds(30) }) { Timeout = TimeSpan.FromMinutes(5) };
+}
