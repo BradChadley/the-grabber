@@ -493,12 +493,14 @@ public sealed class MainViewModel : Observable
     public bool HasItems => Items.Count > 0;
     public bool HasOlder => older.Count > 0;
     public string OlderText => older.Count > 0 ? $"Show {older.Count} older" : "";
-    private void ListChanged() { Raise(nameof(HasItems)); Raise(nameof(IsBare)); }
+    private void ListChanged() { Raise(nameof(HasItems)); Raise(nameof(IsBare)); Raise(nameof(GrabbedCount)); }
+    /// <summary>How many downloads the list holds (those not shown yet included), beside the GRABBED heading.</summary>
+    public int GrabbedCount => Items.Count(i => !i.Gone) + older.Count;
 
     public void ShowOlder()
     {
         foreach (var s in older) Items.Add(FromSaved(s));
-        older.Clear(); Raise(nameof(HasOlder)); Raise(nameof(OlderText)); Raise(nameof(HasManyFailed));
+        older.Clear(); Raise(nameof(HasOlder)); Raise(nameof(OlderText)); Raise(nameof(HasManyFailed)); Raise(nameof(GrabbedCount));
         LoadThumbs();
     }
 
@@ -874,6 +876,7 @@ public sealed class MainViewModel : Observable
         // From this line on the item cannot be started, saved or counted, though its row takes a moment to fold away.
         item.Gone = true;
         item.StopFor ??= ItemState.Paused;
+        Raise(nameof(GrabbedCount));
         if (item.Proc is { } p) Engine.Kill(p);
         // The cleanup is written down now and paid later: if the app is closed or lost before then, the next start pays it.
         if (item.State != ItemState.Done) Owe(item.Id, item.Req.Dir);
@@ -932,7 +935,7 @@ public sealed class MainViewModel : Observable
         }
         if (last.Item is not { } item || !item.Gone) return false;
         saved.Cleanup.Remove(item.Id + "|" + item.Req.Dir);
-        item.Gone = false; item.Leaving++;
+        item.Gone = false; item.Leaving++; Raise(nameof(GrabbedCount));
         // Back as it was when finished or failed; anything unfinished comes back paused, so Resume carries on from
         // what it already has. One whose engine is still stopping is set to paused by its own run as it ends.
         if (item.State is not (ItemState.Done or ItemState.Failed) && !working.Contains(item)) item.State = ItemState.Paused;
@@ -1279,6 +1282,7 @@ public sealed class MainViewModel : Observable
             keep.Add(s); stay.Add(s);
         }
         if (stay.Count != older.Count) { older.Clear(); older.AddRange(stay); Raise(nameof(HasOlder)); Raise(nameof(OlderText)); }
+        Raise(nameof(GrabbedCount));
         saved.Items = keep;
         return SavedOk = Store.Save(saved);
     }

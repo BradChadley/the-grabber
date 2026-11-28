@@ -263,7 +263,11 @@
         <l:Reveal IsOpen="{Binding HasItems}">
         <StackPanel>
         <Panel Margin="0,36,0,14">
-          <TextBlock Classes="h3" Text="Downloads" VerticalAlignment="Center" />
+          <!-- The list's name: GRABBED, heavy and quiet white in the wordmark's typeface, with how many are in it in coral. -->
+          <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="12" AutomationProperties.Name="Grabbed">
+            <TextBlock Text="GRABBED" FontFamily="Segoe UI" FontWeight="Black" FontSize="30" LetterSpacing="4" Foreground="{StaticResource Text}" VerticalAlignment="Center" />
+            <TextBlock Text="{Binding GrabbedCount}" FontFamily="Segoe UI" FontWeight="Black" FontSize="30" Foreground="{StaticResource Loud}" VerticalAlignment="Center" />
+          </StackPanel>
           <!-- When more than one did not work, they can all go again at once. -->
           <Button Classes="link main" Content="Try all again" Click="TryAllClick" IsVisible="{Binding HasManyFailed}" HorizontalAlignment="Right" Margin="0,0,-8,0" />
         </Panel>
