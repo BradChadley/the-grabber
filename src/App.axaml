@@ -241,11 +241,14 @@
       </Setter>
     </Style>
     <Style Selector="Button.icon:pointerover Path"><Setter Property="Stroke" Value="{StaticResource Text}" /></Style>
-    <Style Selector="Button.icon Path.play"><Setter Property="Opacity" Value="0" /><Setter Property="RenderTransform" Value="scale(0.6)" /><Setter Property="Stroke" Value="{StaticResource Loud}" /><Setter Property="Fill" Value="{StaticResource Loud}" /></Style>
-    <Style Selector="Button.icon.paused Path.play"><Setter Property="Opacity" Value="1" /><Setter Property="RenderTransform" Value="none" /></Style>
-    <Style Selector="Button.icon.paused:pointerover Path.play"><Setter Property="Stroke" Value="{StaticResource LoudHot}" /><Setter Property="Fill" Value="{StaticResource LoudHot}" /></Style>
+    <!-- The first button holds four marks and shows one: Pause by default; Play, an open folder or Try again (coral) in their states. -->
+    <Style Selector="Button.icon Path.play, Button.icon Path.open, Button.icon Path.retry"><Setter Property="Opacity" Value="0" /><Setter Property="RenderTransform" Value="scale(0.6)" /><Setter Property="Stroke" Value="{StaticResource Loud}" /></Style>
+    <Style Selector="Button.icon Path.play"><Setter Property="Fill" Value="{StaticResource Loud}" /></Style>
+    <Style Selector="Button.icon.play Path.play, Button.icon.open Path.open, Button.icon.retry Path.retry"><Setter Property="Opacity" Value="1" /><Setter Property="RenderTransform" Value="none" /></Style>
+    <Style Selector="Button.icon.play:pointerover Path.play"><Setter Property="Stroke" Value="{StaticResource LoudHot}" /><Setter Property="Fill" Value="{StaticResource LoudHot}" /></Style>
+    <Style Selector="Button.icon.open:pointerover Path.open, Button.icon.retry:pointerover Path.retry"><Setter Property="Stroke" Value="{StaticResource LoudHot}" /></Style>
     <Style Selector="Button.icon Path.pause"><Setter Property="RenderTransform" Value="none" /></Style>
-    <Style Selector="Button.icon.paused Path.pause"><Setter Property="Opacity" Value="0" /><Setter Property="RenderTransform" Value="scale(0.6)" /></Style>
+    <Style Selector="Button.icon.play Path.pause, Button.icon.open Path.pause, Button.icon.retry Path.pause"><Setter Property="Opacity" Value="0" /><Setter Property="RenderTransform" Value="scale(0.6)" /></Style>
     <Style Selector="Button.cap.close:pointerover"><Setter Property="Background" Value="#B23A2E" /></Style>
     <!-- The gear: it brightens under the pointer and makes a sixth of a turn while Settings is open. -->
     <Style Selector="Path.gear">

@@ -225,6 +225,8 @@ public partial class MainWindow : Window
         menu.ShowAt(anchor);
     }
     private void TryAllClick(object? sender, RoutedEventArgs e) => vm.TryAllAgain();
+    private void ClearAllClick(object? sender, RoutedEventArgs e) => vm.ClearEnded();
+    private void FolderClick(object? sender, RoutedEventArgs e) { if ((sender as Control)?.DataContext is DownloadItem item) vm.ShowInFolder(item); }
     private void AtOnceClick(object? sender, RoutedEventArgs e)
     {
         if (sender is not Control anchor) return;
@@ -400,7 +402,7 @@ internal static class Demo
             if (first && vm.Items.Any(i => i.Fraction > 0)) { first = false; Note($"first bytes {watch.ElapsedMilliseconds} ms | {vm.Items[0].Meta}"); }
             if (!snapped && vm.Items.Any(i => i.Fraction > 0.3)) { snapped = true; Snap("going"); }
             // GRAB_ACT=pause: pause a third of the way in, wait, resume. GRAB_ACT=cancel: cancel there and list what is left behind.
-            if (act is not null && vm.Items.FirstOrDefault(i => (act == "pausecut" ? i.Cutting && i.Fraction > 0.75 : i.Fraction > 0.3) && i.State == ItemState.Running) is { } target)
+            if (act is "pause" or "pausecut" or "undo" or "cancel" && vm.Items.FirstOrDefault(i => (act == "pausecut" ? i.Cutting && i.Fraction > 0.75 : i.Fraction > 0.3) && i.State == ItemState.Running) is { } target)
             {
                 string what = act; act = null;
                 if (what is "pause" or "pausecut")
@@ -437,7 +439,15 @@ internal static class Demo
             }
         }
         foreach (var item in vm.Items) Note($"{item.State} {watch.ElapsedMilliseconds} ms | {item.Title} | {item.Word}{item.Meta} | {item.File}");
-        // GRAB_ACT=tryall: with more than one failed, press "Try all again" and see them all go back and end again.
+        // GRAB_ACT=clearall: clear the finished rows, let the undo run out (2 s here), and see the files are still there.
+        if (act == "clearall")
+        {
+            MainViewModel.UndoSeconds = 2;
+            vm.ClearEnded(); Note($"cleared | rows {vm.Items.Count(i => i.Shown)} | {vm.UndoNote} | count {vm.GrabbedCount}");
+            await Task.Delay(6000);
+            Note($"after the undo ran out | rows {vm.Items.Count} | files: {string.Join(", ", Directory.EnumerateFiles(vm.SaveDir).Select(Path.GetFileName))}");
+        }
+                // GRAB_ACT=tryall: with more than one failed, press "Try all again" and see them all go back and end again.
         if (act == "tryall")
         {
             Note($"try all shown {vm.HasManyFailed}");
@@ -501,10 +511,12 @@ internal static class Demo
         if (State is null) return;
         var info = new VideoInfo { Url = "https://www.youtube.com/watch?v=k3Xample", Title = "Building a cabin in the woods, start to finish", By = "Northline Outdoors", Duration = 1541, Site = "Youtube", HasSubs = true, AudioBytes = 24L << 20 };
         info.Video.AddRange([(2160, 1900L << 20, Kinds.Vp9, true, 30, false), (1080, 507L << 20, Kinds.Avc, true, 30, false), (720, 190L << 20, Kinds.Avc, true, 30, false), (480, 90L << 20, Kinds.Avc, true, 30, false)]);
-        if (State is "link" or "more" or "going" or "settings" or "undo") { vm.LinkText = info.Url; vm.Show(info, null); }
+        if (State is "link" or "more" or "going" or "settings" or "undo" or "cleared" or "restored") { vm.LinkText = info.Url; vm.Show(info, null); }
         if (State == "more") { vm.More = true; vm.TrimLo = 0.18; vm.TrimHi = 0.66; }
         if (State == "going") vm.DemoRows();
         if (State == "undo") { vm.DemoRows(); vm.Remove(vm.Items[1]); }
+        if (State == "cleared") { vm.DemoRows(); vm.ClearEnded(); }
+        if (State == "restored") { vm.DemoRows(); vm.ClearEnded(); vm.Undo(); }
         if (State == "settings-bare") { vm.DemoEngine(); window.ShowSettings(true); }
         if (State == "settings") { vm.DemoRows(); vm.DemoEngine(); window.ShowSettings(true); }
         if (State == "list")

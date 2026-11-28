@@ -72,9 +72,16 @@ public sealed class DownloadItem : Observable
     private string first = "", second = "";
     public string First { get => first; private set => Set(ref first, value); }
     public string Second { get => second; private set => Set(ref second, value); }
-    private bool isActive, isDone, isFailed, isUnsure, firstLoud, isPaused;
-    /// <summary>Paused: the round button shows Resume (a play mark) instead of Pause (two bars).</summary>
-    public bool IsPaused { get => isPaused; private set => Set(ref isPaused, value); }
+    private bool isActive, isDone, isFailed, isUnsure, firstLoud, showPlay, showOpen, showFolder;
+    private string crossText = "Cancel";
+    /// <summary>The first round button shows a play mark: Resume when paused, Play when finished as one file.</summary>
+    public bool ShowPlay { get => showPlay; private set => Set(ref showPlay, value); }
+    /// <summary>Finished as a folder (a list): the first button opens it.</summary>
+    public bool ShowOpen { get => showOpen; private set => Set(ref showOpen, value); }
+    /// <summary>Finished as one file: a folder button shows it in its folder.</summary>
+    public bool ShowFolder { get => showFolder; private set => Set(ref showFolder, value); }
+    /// <summary>What the cross does: Cancel while unfinished, otherwise it takes the row off the list (the file stays).</summary>
+    public string CrossText { get => crossText; private set => Set(ref crossText, value); }
     /// <summary>The progress line shows.</summary>
     public bool IsActive { get => isActive; private set => Set(ref isActive, value); }
     public bool IsDone { get => isDone; private set => Set(ref isDone, value); }
@@ -248,10 +255,13 @@ public sealed class DownloadItem : Observable
         IsActive = state is ItemState.Queued or ItemState.Running or ItemState.Finishing or ItemState.Paused;
         IsDone = state == ItemState.Done; IsFailed = state == ItemState.Failed;
         FirstLoud = state is ItemState.Done or ItemState.Failed or ItemState.Paused;
-        IsPaused = state == ItemState.Paused;
+
         IsUnsure = state is ItemState.Finishing || (state == ItemState.Running && Fraction <= 0);
         // A whole list ends up as a folder; there is nothing to "play", only to open.
         bool folder = state == ItemState.Done && File is { } path && Directory.Exists(path);
+        ShowPlay = state == ItemState.Paused || state == ItemState.Done && !folder;
+        ShowOpen = folder; ShowFolder = state == ItemState.Done && !folder;
+        CrossText = state is ItemState.Done or ItemState.Failed ? "Clear from the list (the file stays)" : "Cancel";
         (First, Second) = state switch
         {
             ItemState.Done => folder ? ("Open folder", "Remove") : ("Play", "Show in folder"),

@@ -493,7 +493,7 @@ public sealed class MainViewModel : Observable
     public bool HasItems => Items.Count > 0;
     public bool HasOlder => older.Count > 0;
     public string OlderText => older.Count > 0 ? $"Show {older.Count} older" : "";
-    private void ListChanged() { Raise(nameof(HasItems)); Raise(nameof(IsBare)); Raise(nameof(GrabbedCount)); }
+    private void ListChanged() { Raise(nameof(HasItems)); Raise(nameof(IsBare)); Raise(nameof(GrabbedCount)); Raise(nameof(HasEnded)); }
     /// <summary>How many downloads the list holds (those not shown yet included), beside the GRABBED heading.</summary>
     public int GrabbedCount => Items.Count(i => !i.Gone) + older.Count;
 
@@ -575,7 +575,7 @@ public sealed class MainViewModel : Observable
 
     private void Pump()
     {
-        Raise(nameof(HasManyFailed));
+        Raise(nameof(HasManyFailed)); Raise(nameof(HasEnded));
         if (Demo.On || closing) return;   // pictures of the app never start the engine
         // While the engine is being replaced nothing new starts: the swap needs every engine stopped.
         if (updating) { if (working.Count > 0) clock.Start(); else clock.Stop(); return; }
@@ -856,6 +856,9 @@ public sealed class MainViewModel : Observable
         SaveSoon();
     }
 
+    /// <summary>A finished file, picked out in its folder.</summary>
+    public void ShowInFolder(DownloadItem item) { if (!item.Gone && item.State == ItemState.Done) Open(item.File, select: true); }
+
     /// <summary>The second word on a row.</summary>
     public void Second(DownloadItem item)
     {
@@ -873,6 +876,33 @@ public sealed class MainViewModel : Observable
     {
         if (item.Gone) return;
         bool unfinished = item.State is not (ItemState.Done or ItemState.Failed);
+        int at = TakeOff(item);
+        Push(new Undone { Item = item, At = at, Note = (unfinished ? "Canceled " : "Removed ") + Quoted(item.Title) });
+        // Written at once, not a moment later: the list without the row and the cleanup it is owed go to disk together,
+        // so a start after a crash never finds the one without the other.
+        Pump(); SaveNow();
+    }
+
+    /// <summary>Some rows are finished or failed: the list can be cleared of them.</summary>
+    public bool HasEnded => Items.Any(i => !i.Gone && i.State is ItemState.Done or ItemState.Failed) || older.Count > 0;
+
+    /// <summary>
+    /// Clears the finished and failed rows off the list, those not shown yet too; whatever is under way or paused
+    /// stays. Downloaded files are never touched. One Undo (or Ctrl+Z) brings them all back where they were.
+    /// </summary>
+    public void ClearEnded()
+    {
+        if (older.Any(o => (ItemState)o.State is ItemState.Done or ItemState.Failed)) ShowOlder();
+        var rows = Items.Where(i => !i.Gone && i.State is ItemState.Done or ItemState.Failed).ToList();
+        if (rows.Count == 0) return;
+        var group = rows.Select(item => (item, TakeOff(item))).ToList();
+        Push(new Undone { Group = group, Note = rows.Count == 1 ? "Cleared 1 from the list" : $"Cleared {rows.Count} from the list" });
+        Pump(); SaveNow();
+    }
+
+    /// <summary>Takes a row off: it is stopped if running, its cleanup is owed, and it folds away. Returns its place among the rows that stay.</summary>
+    private int TakeOff(DownloadItem item)
+    {
         // From this line on the item cannot be started, saved or counted, though its row takes a moment to fold away.
         item.Gone = true;
         item.StopFor ??= ItemState.Paused;
@@ -884,16 +914,14 @@ public sealed class MainViewModel : Observable
         int at = Items.TakeWhile(i => i != item).Count(i => !i.Gone), leaving = ++item.Leaving;
         item.Shown = false;
         DispatcherTimer.RunOnce(() => { if (item.Gone && item.Leaving == leaving && Items.Remove(item)) ListChanged(); }, TimeSpan.FromMilliseconds(320));
-        Push(new Undone { Item = item, At = at, Note = (unfinished ? "Canceled " : "Removed ") + Quoted(item.Title) });
-        // Written at once, not a moment later: the list without the row and the cleanup it is owed go to disk together,
-        // so a start after a crash never finds the one without the other.
-        Pump(); SaveNow();
+        Raise(nameof(HasEnded));
+        return at;
     }
 
     // ---- undo ---------------------------------------------------------------------------------------------------
 
     /// <summary>One thing that can be taken back: a link cleared from the box, or a row taken off the list.</summary>
-    private sealed class Undone { public string? Text; public DownloadItem? Item; public int At; public string Note = ""; public long Born = Environment.TickCount64; }
+    private sealed class Undone { public string? Text; public DownloadItem? Item; public int At; public List<(DownloadItem Item, int At)>? Group; public string Note = ""; public long Born = Environment.TickCount64; }
     private readonly List<Undone> undo = [];
     private bool undoing;
     /// <summary>The entry the line under the link box is about.</summary>
@@ -933,7 +961,17 @@ public sealed class MainViewModel : Observable
             try { LinkText = text; } finally { undoing = false; }
             return true;
         }
-        if (last.Item is not { } item || !item.Gone) return false;
+        // A clear-all comes back row by row, the last taken off first, so each finds its old place.
+        if (last.Group is { } group) for (int g = group.Count - 1; g >= 0; g--) PutBack(group[g].Item, group[g].At);
+        else if (last.Item is { } one) PutBack(one, last.At);
+        Raise(nameof(HasEnded)); Raise(nameof(HasManyFailed));
+        SaveNow();   // at once, for the same reason as in Remove: the row is back and its cleanup is no longer owed
+        return false;
+    }
+
+    private void PutBack(DownloadItem item, int at)
+    {
+        if (!item.Gone || item.Forgotten) return;
         saved.Cleanup.Remove(item.Id + "|" + item.Req.Dir);
         item.Gone = false; item.Leaving++; Raise(nameof(GrabbedCount));
         // Back as it was when finished or failed; anything unfinished comes back paused, so Resume carries on from
@@ -944,13 +982,11 @@ public sealed class MainViewModel : Observable
         {
             // Back to its place among the rows that are staying.
             int index = 0, live = 0;
-            while (index < Items.Count && live < last.At) { if (!Items[index].Gone) live++; index++; }
+            while (index < Items.Count && live < at) { if (!Items[index].Gone) live++; index++; }
             Items.Insert(index, item);
             ListChanged();
             Dispatcher.UIThread.Post(() => { if (!item.Gone) item.Shown = true; }, DispatcherPriority.Background);
         }
-        SaveNow();   // at once, for the same reason as in Remove: the row is back and its cleanup is no longer owed
-        return false;
     }
 
     /// <summary>Once a second while there is something to take back: lets go of what has become too old, and takes the line down.</summary>
@@ -968,7 +1004,14 @@ public sealed class MainViewModel : Observable
         undo.Remove(entry);
         // The line must never offer to undo one thing and take back another.
         if (noted == entry) { noted = null; HasUndoNote = false; }
-        if (entry.Item is not { } item || !item.Gone || item.Forgotten) return;
+        if (entry.Group is { } group) foreach (var (member, _) in group) Let(member);
+        else if (entry.Item is { } one) Let(one);
+    }
+
+    /// <summary>One row's removal becomes final.</summary>
+    private void Let(DownloadItem item)
+    {
+        if (!item.Gone || item.Forgotten) return;
         item.Forgotten = true;
         // An engine that is still stopping holds its files; its run cleans up as it ends (see Run).
         if (saved.Cleanup.Contains(item.Id + "|" + item.Req.Dir) && !working.Contains(item)) Clean(item);

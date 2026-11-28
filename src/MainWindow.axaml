@@ -269,7 +269,13 @@
             <TextBlock Text="{Binding GrabbedCount}" FontFamily="Segoe UI" FontWeight="Black" FontSize="30" Foreground="{StaticResource Loud}" VerticalAlignment="Center" />
           </StackPanel>
           <!-- When more than one did not work, they can all go again at once. -->
-          <Button Classes="link main" Content="Try all again" Click="TryAllClick" IsVisible="{Binding HasManyFailed}" HorizontalAlignment="Right" Margin="0,0,-8,0" />
+          <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center" Spacing="4" Margin="0,0,-4,0">
+            <Button Classes="link main" Content="Try all again" Click="TryAllClick" IsVisible="{Binding HasManyFailed}" />
+            <!-- Clear all: a sweep of lines with a cross. Takes the finished and failed rows off the list (the files stay); Ctrl+Z brings them back. -->
+            <Button Classes="icon" Click="ClearAllClick" IsVisible="{Binding HasEnded}" ToolTip.Tip="Clear finished from the list (files stay, Ctrl+Z brings them back)" AutomationProperties.Name="Clear finished from the list">
+              <Path Data="M1.2,3.5 L12.8,3.5 M1.2,7 L7.2,7 M1.2,10.5 L5.6,10.5 M9.2,7.6 L12.8,11.2 M12.8,7.6 L9.2,11.2" StrokeThickness="1.5" StrokeLineCap="Round" />
+            </Button>
+          </StackPanel>
         </Panel>
         <Border Classes="card">
           <StackPanel>
@@ -300,21 +306,22 @@
                             </Border>
                           </l:Reveal>
                         </StackPanel>
-                        <!-- Finished or failed: plain words (Play, Show in folder, Try again, Remove). -->
-                        <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,-8,0" IsVisible="{Binding !IsActive}">
-                          <Button Classes="link" Classes.main="{Binding FirstLoud}" Content="{Binding First}" Click="FirstClick" />
-                          <Button Classes="link" Content="{Binding Second}" Click="SecondClick" />
-                        </StackPanel>
-                        <!-- Under way or paused: two round marks. Pause's two bars give way to Resume's play mark, which takes the color. -->
-                        <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center" Spacing="2" Margin="0,0,-4,0" IsVisible="{Binding IsActive}">
-                          <Button Classes="icon" Classes.paused="{Binding IsPaused}" Click="FirstClick" ToolTip.Tip="{Binding First}" AutomationProperties.Name="{Binding First}">
+                        <!-- The row's actions as round symbols, the cross always last. The first is what to do next and takes
+                             the color when it is not Pause: Play (or Resume), open the list's folder, or try again. -->
+                        <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center" Spacing="2" Margin="0,0,-4,0">
+                          <Button Classes="icon" Classes.play="{Binding ShowPlay}" Classes.open="{Binding ShowOpen}" Classes.retry="{Binding IsFailed}" Click="FirstClick" ToolTip.Tip="{Binding First}" AutomationProperties.Name="{Binding First}">
                             <Panel>
                               <Path Classes="pause" Data="M4,2 L4,12 M10,2 L10,12" StrokeThickness="2" StrokeLineCap="Round" />
                               <Path Classes="play" Data="M4.2,1.8 L12.4,7 L4.2,12.2 Z" StrokeThickness="1.4" StrokeJoin="Round" />
+                              <Path Classes="open" Data="M1.2,3.2 L5.2,3.2 L6.7,4.7 L12.8,4.7 L12.8,11.6 L1.2,11.6 Z" StrokeThickness="1.4" StrokeJoin="Round" />
+                              <Path Classes="retry" Data="M11.9,8.2 A5,5 0 1 1 10.6,3.4 M11.4,0.9 L11.4,4 L8.3,4" StrokeThickness="1.5" StrokeLineCap="Round" StrokeJoin="Round" />
                             </Panel>
                           </Button>
-                          <Button Classes="icon" Click="SecondClick" ToolTip.Tip="{Binding Second}" AutomationProperties.Name="{Binding Second}">
-                            <Path Classes="mark" Data="M2.5,2.5 L11.5,11.5 M11.5,2.5 L2.5,11.5" StrokeThickness="1.6" StrokeLineCap="Round" />
+                          <Button Classes="icon" Click="FolderClick" IsVisible="{Binding ShowFolder}" ToolTip.Tip="Show in folder" AutomationProperties.Name="Show in folder">
+                            <Path Data="M1.2,3.2 L5.2,3.2 L6.7,4.7 L12.8,4.7 L12.8,11.6 L1.2,11.6 Z" StrokeThickness="1.3" StrokeJoin="Round" />
+                          </Button>
+                          <Button Classes="icon" Click="RemoveClick" ToolTip.Tip="{Binding CrossText}" AutomationProperties.Name="{Binding CrossText}">
+                            <Path Data="M2.5,2.5 L11.5,11.5 M11.5,2.5 L2.5,11.5" StrokeThickness="1.6" StrokeLineCap="Round" />
                           </Button>
                         </StackPanel>
                       </Grid>
