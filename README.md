@@ -35,3 +35,7 @@ Building needs the .NET 10 SDK and, for the native exe, the Visual Studio C++ bu
 Each download works in its own hidden folder (`.grabbing-<id>`) inside the folder its file will end up in. Only that folder is ever cleaned, and only after it is proven to be the download's own. A finished file moves out under a free name ("Title (2).mp4" when "Title.mp4" is taken), so nothing already there is touched.
 
 `sketch.html` is the first sketch the app was built from.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
