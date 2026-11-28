@@ -523,8 +523,20 @@ public static class Engine
     /// The file's own name, after a list's place number: the title alone, the channel first, or the day it came out
     /// first. Either is left out, with its dash, when the site does not say it.
     /// </summary>
-    /// <summary>The most videos one download names by id (the command line has room for about twice this).</summary>
-    public const int MostIds = 1500;
+    /// <summary>How many characters of video ids one download names (Windows allows a command line of 32767).</summary>
+    public const int MostIdChars = 18000;
+    /// <summary>Ids in batches that each fit one download's command line, in order.</summary>
+    public static IEnumerable<string[]> Batches(IEnumerable<string> ids)
+    {
+        var batch = new List<string>(); int chars = 0;
+        foreach (string id in ids)
+        {
+            int cost = Regex.Escape(id).Length + 4;
+            if (batch.Count > 0 && chars + cost > MostIdChars) { yield return [.. batch]; batch.Clear(); chars = 0; }
+            batch.Add(id); chars += cost;
+        }
+        if (batch.Count > 0) yield return [.. batch];
+    }
 
     public static string NameFor(string names) => names switch
     {
@@ -560,7 +572,7 @@ public static class Engine
         // A link queued unread can turn out to be a plain file (a program, a zip): that is never fetched as if it were
         // a video. Both conditions go in one filter; two separate filters would mean either one is enough.
         string only = "ext!=" + NotMediaExt;
-        if (r.Ids is { Length: > 0 } ids && ids.Length <= MostIds && ids.All(id => id.Length > 0))
+        if (r.Ids is { Length: > 0 } ids && ids.Sum(id => id.Length + 4) <= MostIdChars && ids.All(id => id.Length > 0))
             only += " & id~='^(" + string.Join('|', ids.Select(Regex.Escape)) + ")$'";
         // "Only the new ones" without its ids would be the whole list: never.
         else if (r.Adding) throw new EngineException("The new videos of this list could not be named. Paste the list again to take them.");
@@ -816,7 +828,7 @@ public static class Engine
             {
                 using (var archive = ZipFile.OpenRead(zip))
                     foreach (var entry in archive.Entries)
-                        if (names.Contains(entry.Name)) entry.ExtractToFile(Path.Combine(BinDir, entry.Name + ".new"), true);
+                        if (names.Contains(entry.Name)) entry.ExtractToFile(Path.Combine(BinDir, entry.Name + ".new"), false);
                 if (names.Any(n => !File.Exists(Path.Combine(BinDir, n + ".new")) || new FileInfo(Path.Combine(BinDir, n + ".new")).Length < 1 << 20))
                     throw new IOException("The download did not hold ffmpeg.");
                 // The two go in together or not at all: an ffmpeg and ffprobe of different builds are never left side by side.
@@ -866,7 +878,7 @@ public static class Engine
                 await using (var read = File.OpenRead(zip)) have = Convert.ToHexString(await System.Security.Cryptography.SHA256.HashDataAsync(read, limit.Token));
                 if (!stated.Contains(have, StringComparison.OrdinalIgnoreCase)) throw new InvalidDataException("The deno download does not match its makers' checksum.");
                 using (var archive = ZipFile.OpenRead(zip))
-                    (archive.GetEntry("deno.exe") ?? throw new InvalidDataException("The download did not hold deno.")).ExtractToFile(fresh, true);
+                    (archive.GetEntry("deno.exe") ?? throw new InvalidDataException("The download did not hold deno.")).ExtractToFile(fresh, false);
                 if (new FileInfo(fresh).Length < 10 << 20) throw new InvalidDataException("The download did not hold deno.");
                 lock (swap) { MustBeQuiet("deno"); File.Move(fresh, Path.Combine(BinDir, "deno.exe"), true); looked = false; }
             }
@@ -880,7 +892,7 @@ public static class Engine
         response.EnsureSuccessStatusCode();
         long total = response.Content.Headers.ContentLength ?? 0, done = 0;
         await using var from = await response.Content.ReadAsStreamAsync(ct);
-        await using var to = File.Create(file);
+        await using var to = new FileStream(file, FileMode.CreateNew, FileAccess.Write, FileShare.None);   // new, never an old file reopened
         var buffer = new byte[1 << 16]; int n, last = -1;
         while ((n = await from.ReadAsync(buffer, ct)) > 0)
         {

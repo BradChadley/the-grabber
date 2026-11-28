@@ -76,6 +76,7 @@ public sealed class MainViewModel : Observable
         {
             if (!Set(ref linkText, value ?? "")) return;
             Raise(nameof(HasText));
+            fromBrowser = null;   // whatever is typed or pasted is the user's own (FromBrowser marks its link after this)
             readAgain = null;   // new text, new read: it may have its own one more try
             // New text in the box: the link that was cleared before it is no longer something to bring back.
             if (!undoing && linkText.Length > 0) foreach (var old in undo.Where(u => u.Text is not null).ToArray()) Forget(old);
@@ -108,7 +109,7 @@ public sealed class MainViewModel : Observable
 
     /// <summary>The last link sent from the browser. Any page can send one, so it is never read with the sign-in.</summary>
     private string? fromBrowser;
-    public void FromBrowser(string link) { fromBrowser = link; LinkText = link; }
+    public void FromBrowser(string link) { LinkText = link; fromBrowser = link; }
 
     public static string[] Links(string text) => text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)
         .Where(w => (w.StartsWith("https://", StringComparison.OrdinalIgnoreCase) || w.StartsWith("http://", StringComparison.OrdinalIgnoreCase)) && Uri.TryCreate(w, UriKind.Absolute, out _))
@@ -611,7 +612,7 @@ public sealed class MainViewModel : Observable
         // "Only the new ones" always names its videos by id, whatever share of the list they are: without them the
         // engine would take the whole list. Very many go in batches the engine's command line can hold.
         bool adding = newOnly && read.IsPlaylist;
-        List<string[]?> batches = adding ? [.. Entries.Where(e => e.IsOn).Select(e => e.Id).Chunk(Engine.MostIds)] : [null];
+        List<string[]?> batches = adding ? [.. Engine.Batches(Entries.Where(e => e.IsOn).Select(e => e.Id))] : [null];
         foreach (string url in read.Batch ?? [read.Url])
         foreach (var batch in batches)
         {
@@ -1017,7 +1018,8 @@ public sealed class MainViewModel : Observable
             if (item.State == ItemState.Finishing && (item.Resumed || item.Cutting)) item.State = ItemState.Running;
             if (item.State != ItemState.Running) continue;
             item.Tick();
-            if (query.Length > 0) item.Hit = Fits(item);   // a row queued unread learns its real title as it runs
+            // A row queued unread learns its real title as it runs: it may now fit the search, or no longer.
+            if (query.Length > 0 && Fits(item) != item.Hit) { item.Hit = !item.Hit; Raise(nameof(FoundText)); }
             // Between the picture and the sound the engine is briefly idle too. "Finishing" is said only when the
             // download is nearly whole, or the quiet has lasted (a second and a half) when there is no measure.
             item.Quiet = item.AllDownloaded && !item.IsList && !item.Req.Playlist && !item.Cutting ? item.Quiet + 1 : 0;
@@ -1663,12 +1665,19 @@ public sealed class MainViewModel : Observable
                 catch (OperationCanceledException) when (!cts.IsCancellationRequested) { f.Problem = "did not answer in time"; f.Checked = now - 23 * 3600; continue; }
                 finally { probing = false; }
                 if (!Live(f)) continue;
-                var taken = await Task.Run(() => Lists.Taken(f.ListId));
-                var seen = await Task.Run(() => Lists.Taken(Lists.Seen(f.ListId)));
+                // The list's memory has to be read whole: a memory that could not be read would make every old video new.
+                // The "seen" one was written when the list was followed, so it is never missing.
+                var taken = await Task.Run(() => Lists.Read(f.ListId, mustExist: false));
+                var seen = await Task.Run(() => Lists.Read(Lists.Seen(f.ListId), mustExist: true));
+                if (taken is null || seen is null) { f.Problem = "its memory could not be read"; f.Checked = now - 23 * 3600; continue; }
+                // A whole-list download of it still to finish (waiting, paused, not yet shown) takes every new video
+                // itself; this look waits for it.
+                var pending = Items.Where(i => !i.Gone && i.State is not (ItemState.Done or ItemState.Failed)).Select(i => i.Req)
+                    .Concat(older.Where(o => (ItemState)o.State is not (ItemState.Done or ItemState.Failed)).Select(o => o.Req)).Where(r => r.ListId == f.ListId).ToList();
+                if (pending.Any(r => r.Ids is null)) { f.Checked = now - 23 * 3600; continue; }
                 var fresh = read.Entries.Select(e => e.Id).Where(id => id.Length > 0 && !taken.Contains(id) && !seen.Contains(id)).Distinct().ToList();
-                // Already waiting in the list from an earlier look (not yet taken): not queued twice. A whole-list
-                // download of the same list waiting or running covers every video; this one rechecks when its turn comes.
-                var queued = Items.Where(i => !i.Gone && i.Req.ListId == f.ListId && i.State is not (ItemState.Done or ItemState.Failed) && i.Req.Ids is not null).SelectMany(i => i.Req.Ids!).ToHashSet();
+                // Already waiting from an earlier look (not yet taken): not queued twice.
+                var queued = pending.SelectMany(r => r.Ids!).ToHashSet();
                 fresh.RemoveAll(queued.Contains);
                 if (!Live(f)) continue;
                 f.Checked = now; f.LastNew = fresh.Count; f.Problem = null;
@@ -1676,7 +1685,9 @@ public sealed class MainViewModel : Observable
                 if (fresh.Count == 0) continue;
                 // The row is in the list and on disk before its videos count as seen: a crash in between queues them
                 // again next time instead of losing them. It picks the videos by their ids alone: places in a list shift.
-                foreach (var batch in fresh.Chunk(Engine.MostIds))
+                // All of a look's rows go in together, with nothing awaited between the last check and them.
+                var rows = new List<DownloadItem>();
+                foreach (var batch in Engine.Batches(fresh))
                 {
                     var req = new Request
                     {
@@ -1685,16 +1696,19 @@ public sealed class MainViewModel : Observable
                     };
                     var item = new DownloadItem { Req = req, Label = f.Label, Title = f.Title + (batch.Length == 1 ? ": 1 new" : $": {batch.Length} new") };
                     item.State = ItemState.Queued;
-                    Add(item);
-                    if (read.ThumbUrl.Length > 0 && await Thumbs.FetchAsync(read.ThumbUrl, cts.Token) is { } picture)
-                    {
-                        if (item.Gone) picture.Dispose(); else { item.Thumb = picture; Thumbs.Keep(picture, item.Id); }
-                    }
+                    Add(item); rows.Add(item);
                 }
-                SaveNow();
-                await Task.Run(() => Lists.Add(Lists.Seen(f.ListId), fresh));
+                // Seen only once the rows are safely on disk; if the list could not be written, the next look queues them again.
+                if (SaveNow()) await Task.Run(() => Lists.Add(Lists.Seen(f.ListId), fresh));
                 news.Add((f.Title, fresh.Count));
                 Pump();
+                // The picture last, off the way of everything else (it has its own deadline).
+                if (read.ThumbUrl.Length > 0 && await Thumbs.FetchAsync(read.ThumbUrl, cts.Token) is { } picture)
+                {
+                    bool kept = false;
+                    foreach (var row in rows.Where(r => !r.Gone)) { row.Thumb = picture; Thumbs.Keep(picture, row.Id); kept = true; }
+                    if (!kept) picture.Dispose();
+                }
             }
         }
         catch (OperationCanceledException) { }
@@ -1794,6 +1808,10 @@ public static class Thumbs
 
     public static async Task<Bitmap?> FetchAsync(string url, CancellationToken ct)
     {
+        // A picture comes in 20 seconds or not at all, so a stalled one never holds anything up.
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        limit.CancelAfter(TimeSpan.FromSeconds(20));
+        ct = limit.Token;
         try
         {
             // A picture is small: anything past 8 MB is not one, and is not read.

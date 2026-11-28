@@ -442,6 +442,21 @@ public static class Lists
     private static string FileFor(string listId, string ext = ".txt") =>
         Path.Combine(Dir, Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(listId)))[..32].ToLowerInvariant() + ext);
 
+    /// <summary>A list's memory read whole, or null when it could not be (or, with mustExist, when it is not there).</summary>
+    public static HashSet<string>? Read(string listId, bool mustExist)
+    {
+        if (Store.Off) return [];
+        var ids = new HashSet<string>(StringComparer.Ordinal);
+        try
+        {
+            string file = FileFor(listId);
+            if (!System.IO.File.Exists(file)) return mustExist ? null : ids;
+            foreach (string line in System.IO.File.ReadLines(file)) if (line.Trim() is { Length: > 0 } id && !id.StartsWith('#')) ids.Add(id);
+            return ids;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return null; }
+    }
+
     public static HashSet<string> Taken(string? listId)
     {
         var ids = new HashSet<string>(StringComparer.Ordinal);

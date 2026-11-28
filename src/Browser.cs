@@ -26,7 +26,7 @@ internal static class Browser
         string rest = arg[(Scheme.Length + 1)..];
         if (rest.StartsWith("//", StringComparison.Ordinal)) rest = rest[2..];
         try { rest = Uri.UnescapeDataString(rest.TrimEnd('/')); } catch (UriFormatException) { return null; }
-        return MainViewModel.Links(rest) is [{ } link] && link.Length < 4096 ? link : null;
+        return MainViewModel.Links(rest) is [{ } link] && Encoding.UTF8.GetByteCount(link) <= Most ? link : null;
     }
 
     /// <summary>The most a link may take, in bytes, at both ends of the pipe.</summary>
@@ -93,6 +93,9 @@ internal static class Browser
         }
     }
 
+    /// <summary>The command line the handler runs: this very program, with the link.</summary>
+    private static string? Command => Environment.ProcessPath is { } exe ? $"\"{Path.GetFullPath(exe)}\" \"%1\"" : null;
+
     /// <summary>The grabber: links open this app (for this Windows user only; no administrator needed).</summary>
     public static bool Register()
     {
@@ -103,7 +106,7 @@ internal static class Browser
             key.SetValue("", "URL:The Grabber");
             key.SetValue("URL Protocol", "");
             using (var icon = key.CreateSubKey("DefaultIcon")) icon.SetValue("", $"\"{exe}\",0");
-            using (var command = key.CreateSubKey(@"shell\open\command")) command.SetValue("", $"\"{exe}\" \"%1\"");
+            using (var command = key.CreateSubKey(@"shell\open\command")) command.SetValue("", Command!);
             return true;
         }
         catch (Exception e) when (e is UnauthorizedAccessException or IOException or System.Security.SecurityException) { return false; }
@@ -114,7 +117,7 @@ internal static class Browser
     {
         get
         {
-            try { using var command = Registry.CurrentUser.OpenSubKey(Key + @"\shell\open\command"); return command?.GetValue("") is string line && Environment.ProcessPath is { } exe && line.Contains(exe, StringComparison.OrdinalIgnoreCase); }
+            try { using var command = Registry.CurrentUser.OpenSubKey(Key + @"\shell\open\command"); return command?.GetValue("") is string line && Command is { } mine && line.Equals(mine, StringComparison.OrdinalIgnoreCase); }
             catch (Exception e) when (e is UnauthorizedAccessException or IOException or System.Security.SecurityException) { return false; }
         }
     }
@@ -125,8 +128,9 @@ internal static class Browser
         try
         {
             using (var command = Registry.CurrentUser.OpenSubKey(Key + @"\shell\open\command"))
-                // Only a handler whose program is inside the folder being removed: the program, not anything later on the line.
-                if (command?.GetValue("") is not string line || !line.StartsWith("\"" + Path.GetFullPath(appFolder).TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase)) return;
+                // Only the very handler this copy of the app made, and only when it lives in the folder being removed.
+                if (command?.GetValue("") is not string line || Command is not { } mine || !line.Equals(mine, StringComparison.OrdinalIgnoreCase)
+                    || !Path.GetFullPath(Environment.ProcessPath!).StartsWith(Path.GetFullPath(appFolder).TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase)) return;
             Registry.CurrentUser.DeleteSubKeyTree(Key, false);
         }
         catch (Exception e) when (e is UnauthorizedAccessException or IOException or System.Security.SecurityException or ArgumentException) { }
