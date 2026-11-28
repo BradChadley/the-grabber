@@ -29,19 +29,31 @@ internal static class Browser
         return MainViewModel.Links(rest) is [{ } link] && link.Length < 4096 ? link : null;
     }
 
-    /// <summary>Hands a link to the app that is already open. True when it took it.</summary>
+    /// <summary>The most a link may take, in bytes, at both ends of the pipe.</summary>
+    private const int Most = 4096;
+
+    /// <summary>
+    /// Hands a link to the app that is already open: its length in two bytes, then the link, then one byte back that
+    /// says it was taken. True only when the open app said so. Never waits more than a few seconds in all.
+    /// </summary>
     public static bool Send(string link)
     {
+        byte[] bytes = Encoding.UTF8.GetBytes(link);
+        if (bytes.Length is 0 or > Most) return false;
         try
         {
-            using var pipe = new NamedPipeClientStream(".", PipeName, PipeDirection.Out, PipeOptions.CurrentUserOnly);
-            pipe.Connect(2000);
-            byte[] bytes = Encoding.UTF8.GetBytes(link);
-            pipe.Write(bytes, 0, bytes.Length);
-            pipe.Flush();
-            return true;
+            using var pipe = new NamedPipeClientStream(".", PipeName, PipeDirection.InOut, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+            pipe.Connect(5000);
+            using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(4));
+            byte[] message = new byte[2 + bytes.Length];
+            message[0] = (byte)(bytes.Length >> 8); message[1] = (byte)bytes.Length;
+            bytes.CopyTo(message, 2);
+            pipe.WriteAsync(message, limit.Token).AsTask().GetAwaiter().GetResult();
+            pipe.FlushAsync(limit.Token).GetAwaiter().GetResult();
+            var answer = new byte[1];
+            return pipe.ReadAsync(answer, limit.Token).AsTask().GetAwaiter().GetResult() == 1 && answer[0] == 1;
         }
-        catch (Exception e) when (e is IOException or TimeoutException or UnauthorizedAccessException) { return false; }
+        catch (Exception e) when (e is IOException or TimeoutException or UnauthorizedAccessException or OperationCanceledException) { return false; }
     }
 
     /// <summary>The last thing that went wrong while listening, for checks.</summary>
@@ -56,13 +68,23 @@ internal static class Browser
             {
                 // Off the window's thread from here on (only the finished link is handed to it), with a buffer, so a
                 // sender's write never waits on the window.
-                await using var pipe = new NamedPipeServerStream(PipeName, PipeDirection.In, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly, 8192, 0);
+                await using var pipe = new NamedPipeServerStream(PipeName, PipeDirection.InOut, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly, Most + 2, 1);
                 await pipe.WaitForConnectionAsync().ConfigureAwait(false);
                 using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(3));
-                var buffer = new byte[8192]; int have = 0, n;
-                while (have < buffer.Length && (n = await pipe.ReadAsync(buffer.AsMemory(have), limit.Token).ConfigureAwait(false)) > 0) have += n;
-                string text = Encoding.UTF8.GetString(buffer, 0, have);
-                if (MainViewModel.Links(text) is [{ } link]) Avalonia.Threading.Dispatcher.UIThread.Post(() => arrived(link));
+                // Exactly the length said, no more and no less, within the time: anything else is turned away.
+                var head = new byte[2];
+                await pipe.ReadExactlyAsync(head, limit.Token).ConfigureAwait(false);
+                int length = head[0] << 8 | head[1];
+                string? link = null;
+                if (length is > 0 and <= Most)
+                {
+                    var body = new byte[length];
+                    await pipe.ReadExactlyAsync(body, limit.Token).ConfigureAwait(false);
+                    if (MainViewModel.Links(Encoding.UTF8.GetString(body)) is [{ } one]) link = one;
+                }
+                await pipe.WriteAsync(new[] { (byte)(link is null ? 0 : 1) }, limit.Token).ConfigureAwait(false);
+                await pipe.FlushAsync(limit.Token).ConfigureAwait(false);
+                if (link is not null) Avalonia.Threading.Dispatcher.UIThread.Post(() => arrived(link));
             }
             catch (OperationCanceledException) { }
             // Whatever goes wrong here (another copy holds the name, the pipe broke) must never take the app down: an
@@ -103,7 +125,8 @@ internal static class Browser
         try
         {
             using (var command = Registry.CurrentUser.OpenSubKey(Key + @"\shell\open\command"))
-                if (command?.GetValue("") is not string line || !line.Contains(appFolder, StringComparison.OrdinalIgnoreCase)) return;
+                // Only a handler whose program is inside the folder being removed: the program, not anything later on the line.
+                if (command?.GetValue("") is not string line || !line.StartsWith("\"" + Path.GetFullPath(appFolder).TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase)) return;
             Registry.CurrentUser.DeleteSubKeyTree(Key, false);
         }
         catch (Exception e) when (e is UnauthorizedAccessException or IOException or System.Security.SecurityException or ArgumentException) { }
@@ -113,17 +136,18 @@ internal static class Browser
     /// The page with the "Grab it" button, written beside the app's data and opened in the browser. The button is a
     /// bookmark: dragged to the bookmarks bar, a click on it sends the page being looked at to The Grabber.
     /// </summary>
-    public static void OpenPage()
+    public static bool OpenPage()
     {
-        Register();
+        if (!Register()) return false;
         string file = Path.Combine(Engine.DataDir, "grab-it.html");
         try
         {
             Directory.CreateDirectory(Engine.DataDir);
             File.WriteAllText(file, PageText);
             System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(file) { UseShellExecute = true })?.Dispose();
+            return true;
         }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception) { }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception) { return false; }
     }
 
     private const string Bookmark = "javascript:void(location.href='grabber:'+encodeURIComponent(location.href))";

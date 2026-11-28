@@ -259,13 +259,22 @@ public static class Engine
     {
         try
         {
+            static bool Linked(DirectoryInfo d) => d.Exists && (d.Attributes.HasFlag(FileAttributes.ReparsePoint) || d.LinkTarget is not null);
+            var bin = new DirectoryInfo(Path.GetFullPath(BinDir));
+            if (Linked(bin)) throw new IOException("The engine folder is a link to somewhere else, so nothing was put in it.");
+            // The folders above it too, as long as they are the app's own (inside its home folder, the home included).
             string top = Path.GetFullPath(HomeDir).TrimEnd('\\');
-            for (var d = new DirectoryInfo(Path.GetFullPath(BinDir)); d is not null && d.FullName.TrimEnd('\\').Length >= top.Length; d = d.Parent)
-                if (d.Exists && (d.Attributes.HasFlag(FileAttributes.ReparsePoint) || d.LinkTarget is not null))
-                    throw new IOException("The engine folder is a link to somewhere else, so nothing was put in it.");
+            for (var d = bin.Parent; d is not null; d = d.Parent)
+            {
+                string at = d.FullName.TrimEnd('\\');
+                if (!at.Equals(top, StringComparison.OrdinalIgnoreCase) && !at.StartsWith(top + "\\", StringComparison.OrdinalIgnoreCase)) break;
+                if (Linked(d)) throw new IOException("The engine folder is inside a link to somewhere else, so nothing was put in it.");
+            }
         }
         catch (Exception e) when (e is UnauthorizedAccessException or ArgumentException) { throw new IOException("The engine folder could not be checked, so nothing was put in it."); }
     }
+    /// <summary>A working file is made new, never reopened: whatever was left under its name (even a link) goes first.</summary>
+    private static void Fresh(string file) { File.Delete(file); if (File.Exists(file)) throw new IOException("A working file could not be cleared: " + file); }
     private static void MustBeQuiet(string what) { if (AnyRunning()) throw new IOException(what + " is in use, so it was left as it is for now."); }
     public static string? DenoPath { get { Look(); return deno; } }
     public static string? FfmpegPath { get { Look(); return ffmpegDir is null ? null : Path.Combine(ffmpegDir, "ffmpeg.exe"); } }
@@ -423,7 +432,8 @@ public static class Engine
             }
             return info;
         }
-        info.VideoKey = Str(root, "id") is { Length: > 0 } vid ? (Str(root, "extractor_key") ?? "") + "-" + vid : null;
+        // A site's own video id; a plain file link has none worth the name (the engine makes one from the file's name).
+        info.VideoKey = Str(root, "id") is { Length: > 0 } vid && Str(root, "extractor_key") is { Length: > 0 } site && site != "Generic" ? site + "-" + vid : null;
         ReadSubs(root, info);
         info.HasSubs = info.SubLangs.Count > 0;
         if (root.TryGetProperty("formats", out var formats) && formats.ValueKind == JsonValueKind.Array)
@@ -513,6 +523,9 @@ public static class Engine
     /// The file's own name, after a list's place number: the title alone, the channel first, or the day it came out
     /// first. Either is left out, with its dash, when the site does not say it.
     /// </summary>
+    /// <summary>The most videos one download names by id (the command line has room for about twice this).</summary>
+    public const int MostIds = 1500;
+
     public static string NameFor(string names) => names switch
     {
         "channel" => "%(channel,uploader,creator&{} - |).80B%(title).160B.%(ext)s",
@@ -547,8 +560,10 @@ public static class Engine
         // A link queued unread can turn out to be a plain file (a program, a zip): that is never fetched as if it were
         // a video. Both conditions go in one filter; two separate filters would mean either one is enough.
         string only = "ext!=" + NotMediaExt;
-        if (r.Ids is { Length: > 0 and <= 1500 } ids && ids.All(id => id.Length > 0))
+        if (r.Ids is { Length: > 0 } ids && ids.Length <= MostIds && ids.All(id => id.Length > 0))
             only += " & id~='^(" + string.Join('|', ids.Select(Regex.Escape)) + ")$'";
+        // "Only the new ones" without its ids would be the whole list: never.
+        else if (r.Adding) throw new EngineException("The new videos of this list could not be named. Paste the list again to take them.");
         a.AddRange(["--match-filters", only]);
         if (r.Height == 0)
         {
@@ -577,9 +592,9 @@ public static class Engine
             // asking for one where it cannot go fails the whole download.)
             a.AddRange(["--embed-metadata", "--embed-chapters"]);
             if (r.Type == "mp4") a.Add("--embed-thumbnail");
-            // --embed-subs fetches the subtitles itself and deletes them once they are inside. Asking for --write-subs
-            // as well would keep them as loose files beside the video (and make a one-file download look like several).
-            if (r.Subs) a.AddRange(["--embed-subs", "--write-auto-subs", "--sub-langs", SubPattern(r)]);
+            // Both kinds are asked for (the site's own and machine-made), and "no-keep-subs" has the engine delete them
+            // once they are inside the file; otherwise asking for them by name keeps them as loose files beside it.
+            if (r.Subs) a.AddRange(["--embed-subs", "--write-subs", "--write-auto-subs", "--sub-langs", SubPattern(r), "--compat-options", "no-keep-subs"]);
             // A WebM holds only one kind of subtitles (WebVTT); any other kind would be left out without a word.
             if (r.Subs && r.Type == "webm") a.AddRange(["--sub-format", "vtt/best", "--convert-subs", "vtt"]);
         }
@@ -759,6 +774,7 @@ public static class Engine
             MustBeOwnFolder();
             Directory.CreateDirectory(BinDir);
             string zip = Path.Combine(BinDir, "yt-dlp.zip.part"), fresh = YtDlpDir + ".new", old = YtDlpDir + ".old";
+            Fresh(zip);
             using (var limit = new CancellationTokenSource(TimeSpan.FromMinutes(10))) await Fetch(YtDlpDownload, zip, null, limit.Token);
             if (Directory.Exists(fresh)) Directory.Delete(fresh, true);
             ZipFile.ExtractToDirectory(zip, fresh);
@@ -794,6 +810,7 @@ public static class Engine
             Directory.CreateDirectory(BinDir);
             string zip = Path.Combine(BinDir, "ffmpeg.zip.part");
             string[] names = ["ffmpeg.exe", "ffprobe.exe"];
+            Fresh(zip); foreach (string n in names) Fresh(Path.Combine(BinDir, n + ".new"));
             using (var limit = new CancellationTokenSource(TimeSpan.FromMinutes(30))) await Fetch(FfmpegDownload, zip, progress, limit.Token);
             try
             {
@@ -839,6 +856,7 @@ public static class Engine
             MustBeOwnFolder();
             Directory.CreateDirectory(BinDir);
             string zip = Path.Combine(BinDir, "deno.zip.part"), fresh = Path.Combine(BinDir, "deno.exe.new");
+            Fresh(zip); Fresh(fresh);
             try
             {
                 using var limit = new CancellationTokenSource(TimeSpan.FromMinutes(15));

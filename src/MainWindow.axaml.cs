@@ -174,7 +174,7 @@ public partial class MainWindow : Window
     private void Receive(string link)
     {
         ShowSettings(false);
-        vm.LinkText = link;
+        vm.FromBrowser(link);
         if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
         Activate();
         LinkBox.Focus(); LinkBox.CaretIndex = vm.LinkText.Length;
@@ -311,8 +311,13 @@ public partial class MainWindow : Window
     /// <summary>The finished file onto the clipboard, as a file: pasting it in a folder or a chat puts the file there.</summary>
     private async void CopyFile(string path)
     {
-        if (Clipboard is not { } clipboard || await StorageProvider.TryGetFileFromPathAsync(path) is not { } file) return;
-        await clipboard.SetFilesAsync([file]);
+        // Another program can hold the clipboard; that must never take the app (and its downloads) down.
+        try
+        {
+            if (Clipboard is not { } clipboard || await StorageProvider.TryGetFileFromPathAsync(path) is not { } file) return;
+            await clipboard.SetFilesAsync([file]);
+        }
+        catch (Exception) { }
     }
 
     // ---- dragging a row: a finished one out as its file, a waiting one along the line ------------------------------
@@ -338,11 +343,14 @@ public partial class MainWindow : Window
         {
             // Out of the app: the file itself, to the desktop, a folder, a chat. Copied, never moved away from where it is.
             pressed = null; held = null;
-            if (MainViewModel.FileOf(item) is not { } path || await StorageProvider.TryGetFileFromPathAsync(path) is not { } file) return;
-            var data = new DataTransfer();
-            data.Add(DataTransferItem.CreateFile(file));
-            try { await DragDrop.DoDragDropAsync(start, data, DragDropEffects.Copy); }
-            catch (Exception x) when (x is InvalidOperationException or System.Runtime.InteropServices.COMException) { }
+            try
+            {
+                if (MainViewModel.FileOf(item) is not { } path || await StorageProvider.TryGetFileFromPathAsync(path) is not { } file) return;
+                var data = new DataTransfer();
+                data.Add(DataTransferItem.CreateFile(file));
+                await DragDrop.DoDragDropAsync(start, data, DragDropEffects.Copy);
+            }
+            catch (Exception) { }   // a drag that cannot be made is simply not made
             return;
         }
         if (item.State != ItemState.Queued) { pressed = null; held = null; return; }

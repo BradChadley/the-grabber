@@ -106,6 +106,10 @@ public sealed class MainViewModel : Observable
     }
     public void UseClipboard() { if (clipLink is not null) LinkText = clipLink; }
 
+    /// <summary>The last link sent from the browser. Any page can send one, so it is never read with the sign-in.</summary>
+    private string? fromBrowser;
+    public void FromBrowser(string link) { fromBrowser = link; LinkText = link; }
+
     public static string[] Links(string text) => text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)
         .Where(w => (w.StartsWith("https://", StringComparison.OrdinalIgnoreCase) || w.StartsWith("http://", StringComparison.OrdinalIgnoreCase)) && Uri.TryCreate(w, UriKind.Absolute, out _))
         .Distinct().ToArray();
@@ -286,6 +290,10 @@ public sealed class MainViewModel : Observable
         {
             try { read = await Engine.ProbeAsync(links[0], cts.Token); }
             // The sign-in is used only when a site asks for one, never by default: everything else is read signed out.
+            catch (EngineException e) when (Engine.SignIn.Length > 0 && Engine.WantsSignIn(e.Raw) && reading == cts && links[0] == fromBrowser)
+            {
+                throw new EngineException("This link came from the browser, so it was read without your sign-in. Paste it here to read it signed in.", e.Raw);
+            }
             catch (EngineException e) when (Engine.SignIn.Length > 0 && Engine.WantsSignIn(e.Raw) && reading == cts)
             {
                 read = await Engine.ProbeAsync(links[0], cts.Token, signIn: true);
@@ -349,7 +357,7 @@ public sealed class MainViewModel : Observable
     private async Task<bool> ReadAgainNewer(EngineException e, CancellationTokenSource cts)
     {
         string text = linkText;
-        if (readAgain == text || !Engine.MaybeEngine(e.Raw ?? e.Message) || working.Count > 0 || updating || engineBusy || lookingNow || Demo.On) return false;
+        if (readAgain == text || !Engine.MaybeEngine(e.Raw ?? e.Message) || working.Count > 0 || updating || engineBusy || probing || Demo.On) return false;
         engineBusy = true;
         try
         {
@@ -600,7 +608,12 @@ public sealed class MainViewModel : Observable
         if (info is null || !HasInfo || Choices.FirstOrDefault(c => c.IsOn) is not { } choice) return;
         if (Entries.Count > 0 && Picked == 0) return;   // nothing chosen from the list
         var read = info;
+        // "Only the new ones" always names its videos by id, whatever share of the list they are: without them the
+        // engine would take the whole list. Very many go in batches the engine's command line can hold.
+        bool adding = newOnly && read.IsPlaylist;
+        List<string[]?> batches = adding ? [.. Entries.Where(e => e.IsOn).Select(e => e.Id).Chunk(Engine.MostIds)] : [null];
         foreach (string url in read.Batch ?? [read.Url])
+        foreach (var batch in batches)
         {
             var req = new Request
             {
@@ -610,15 +623,16 @@ public sealed class MainViewModel : Observable
                 SubLang = subCode, SubExact = read.Batch is null && !read.IsPlaylist && read.SubLangs.Any(l => l.Code == subCode),
                 Subs = subs && ShowSubs, Sponsors = sponsors && canSponsors && !Trimmed, Playlist = read.IsPlaylist,
                 Start = Trimmed ? trimLo * read.Duration : 0, End = Trimmed && trimHi < 0.9995 ? trimHi * read.Duration : 0,
-                ExpectBytes = choice.Bytes, Items = PickedItems(), Ids = PickedItems() is null ? null : Entries.Where(e => e.IsOn).Select(e => e.Id).ToArray(), SignIn = read.SignIn,
+                ExpectBytes = choice.Bytes, Items = adding ? null : PickedItems(), Ids = adding ? batch : PickedItems() is null ? null : Entries.Where(e => e.IsOn).Select(e => e.Id).ToArray(), SignIn = read.SignIn,
                 Length = read.Duration, Tall = TallFor(choice.Height), ListId = read.ListId, Adding = newOnly && read.IsPlaylist,
                 AddTo = newOnly && read.IsPlaylist ? Lists.Folder(read.ListId, choice.Height == 0 ? SoundTo : saveDir) : null,
             };
             if (req.IsPart) (req.Whole, req.CutShare) = PartPlan(req, choice.Bytes, read);
-            var item = new DownloadItem { Req = req, Label = choice.Label.StartsWith("Best", StringComparison.Ordinal) ? "Best" : choice.Label, Title = read.Batch is null ? read.Title : Short(url), NeedsTitle = read.Batch is not null, Thumb = read.Batch is null ? Thumb : null };
+            string named = batches.Count > 1 ? $"{read.Title} ({batches.IndexOf(batch) + 1} of {batches.Count})" : read.Title;
+            var item = new DownloadItem { Req = req, Label = choice.Label.StartsWith("Best", StringComparison.Ordinal) ? "Best" : choice.Label, Title = read.Batch is null ? named : Short(url), NeedsTitle = read.Batch is not null, Thumb = read.Batch is null ? Thumb : null };
             item.State = ItemState.Queued;
             Add(item);
-            if (read.Batch is null && Thumb is { } picture) { thumbGiven = true; Thumbs.Keep(picture, item.Id); }
+            if (read.Batch is null && Thumb is { } picture) { thumbGiven = true; Thumbs.Keep(picture, item.Id); if (batch != batches[0]) item.Thumb = null; }
         }
         usedLink = read.Batch is null ? read.Url : null;
         // A followed list takes its new videos the way it was taken this time.
@@ -677,7 +691,9 @@ public sealed class MainViewModel : Observable
         if (updating) { if (working.Count > 0) clock.Start(); else clock.Stop(); return; }
         // Oldest waiting first.
         for (int i = Items.Count - 1; i >= 0 && working.Count < AtOnce; i--)
-            if (Items[i] is { State: ItemState.Queued, Gone: false, WaitNote: null } next && !working.Contains(next)) _ = Run(next);
+            if (Items[i] is { State: ItemState.Queued, Gone: false, WaitNote: null } next && !working.Contains(next)
+                // Two downloads of one list never run side by side: the second rechecks what the first took when its turn comes.
+                && (next.Req.ListId is not { } listId || !working.Any(w => w.Req.ListId == listId))) _ = Run(next);
         if (working.Count > 0) clock.Start(); else clock.Stop();
         Number();
     }
@@ -744,6 +760,8 @@ public sealed class MainViewModel : Observable
                     if (left.Length == 0) { item.Req.Ids = left; done = true; item.File = item.Req.AddTo ?? item.Req.Dir; throw new NothingLeft(); }
                     item.Req.Ids = left; item.Req.Items = null;   // the ids alone pick them: places in the list can shift
                 }
+                // The folder an earlier download of this list just made is the one to join.
+                if (Lists.Folder(adding, item.Req.Dir) is { } joined) item.Req.AddTo = joined;
             }
             string stage = await Task.Run(() => Engine.MakeStage(item.Req, item.Id));
             bool useInfo = item.Req.InfoFile is { } f && File.Exists(f);
@@ -944,7 +962,7 @@ public sealed class MainViewModel : Observable
             newer = newest is not null && (have != newest || !Engine.OwnsYtDlp);
             if (newer)
             {
-                while ((working.Count > 0 || reading is not null || engineBusy || lookingNow) && !closing && Waiting()) await Task.Delay(400);
+                while ((working.Count > 0 || reading is not null || engineBusy || probing) && !closing && Waiting()) await Task.Delay(400);
                 if (closing || !Waiting()) { newer = false; return; }
                 updating = engineBusy = true;
                 try { await Engine.InstallAsync(); Checked(); } finally { updating = engineBusy = false; }
@@ -999,6 +1017,7 @@ public sealed class MainViewModel : Observable
             if (item.State == ItemState.Finishing && (item.Resumed || item.Cutting)) item.State = ItemState.Running;
             if (item.State != ItemState.Running) continue;
             item.Tick();
+            if (query.Length > 0) item.Hit = Fits(item);   // a row queued unread learns its real title as it runs
             // Between the picture and the sound the engine is briefly idle too. "Finishing" is said only when the
             // download is nearly whole, or the quiet has lasted (a second and a half) when there is no measure.
             item.Quiet = item.AllDownloaded && !item.IsList && !item.Req.Playlist && !item.Cutting ? item.Quiet + 1 : 0;
@@ -1021,6 +1040,7 @@ public sealed class MainViewModel : Observable
                 else if (!working.Contains(item)) item.State = ItemState.Paused;
                 break;
         }
+        Number();
         SaveSoon();
     }
 
@@ -1144,7 +1164,7 @@ public sealed class MainViewModel : Observable
         // A clear-all comes back row by row, the last taken off first, so each finds its old place.
         if (last.Group is { } group) for (int g = group.Count - 1; g >= 0; g--) PutBack(group[g].Item, group[g].At);
         else if (last.Item is { } one) PutBack(one, last.At);
-        Raise(nameof(HasEnded)); Raise(nameof(HasManyFailed));
+        Raise(nameof(HasEnded)); Raise(nameof(HasManyFailed)); Raise(nameof(FoundText)); Number();
         SaveNow();   // at once, for the same reason as in Remove: the row is back and its cleanup is no longer owed
         return false;
     }
@@ -1157,6 +1177,7 @@ public sealed class MainViewModel : Observable
         // Back as it was when finished or failed; anything unfinished comes back paused, so Resume carries on from
         // what it already has. One whose engine is still stopping is set to paused by its own run as it ends.
         if (item.State is not (ItemState.Done or ItemState.Failed) && !working.Contains(item)) item.State = ItemState.Paused;
+        item.Hit = Fits(item);   // the search may have changed while it was away
         if (Items.Contains(item)) item.Shown = true;   // still folding away: it opens again from where it is
         else
         {
@@ -1242,8 +1263,9 @@ public sealed class MainViewModel : Observable
     public void OpenSoundDir() => Open(SoundTo, select: false);
 
     /// <summary>The grabber: links are made to open this app, and the page with the "Grab it" button opens in the browser.</summary>
-    public void SetUpBrowser() { Browser.OpenPage(); Raise(nameof(BrowserText)); }
-    public string BrowserText => Demo.On || !Browser.Registered ? "A bookmark that sends the page here" : "Set up. Click Grab it on a video page";
+    public void SetUpBrowser() { browserFailed = !Browser.OpenPage(); Raise(nameof(BrowserText)); }
+    private bool browserFailed;
+    public string BrowserText => browserFailed ? "Windows would not let it be set up" : Demo.On || !Browser.Registered ? "A bookmark that sends the page here" : "Set up. Click Grab it on a video page";
 
     private bool swept;
     private static readonly DateTime Started = DateTime.Now;
@@ -1344,11 +1366,11 @@ public sealed class MainViewModel : Observable
             string? have = await Engine.VersionAsync(), newest = await Engine.LatestVersionAsync();
             if (newest is null) return null;
             // A copy found elsewhere on the PC is left alone: the app fetches its own and uses that from then on.
-            bool quiet = working.Count == 0 && reading is null && !updating && !lookingNow;
+            bool quiet = working.Count == 0 && reading is null && !updating && !probing;
             // The helpers too, when they are the app's own and nothing is running (a running engine holds them open).
             // Counted as looked at only when they were; a busy day leaves them for the next quiet moment.
             if (quiet && await FreshenHelpers()) { saved.HelpersChecked = DateTimeOffset.UtcNow.ToUnixTimeSeconds(); SaveSoon(); }
-            quiet = working.Count == 0 && reading is null && !updating && !lookingNow;   // the helpers took a while: look again
+            quiet = working.Count == 0 && reading is null && !updating && !probing;   // the helpers took a while: look again
             if (have == newest && Engine.OwnsYtDlp) { Checked(); return "the newest"; }
             // The engine cannot be replaced while it runs. Today's look is not counted as done, so it comes round
             // again the moment the last download ends.
@@ -1367,7 +1389,7 @@ public sealed class MainViewModel : Observable
     /// <returns>True when both were looked at to the end; false leaves them due at the next quiet moment.</returns>
     private async Task<bool> FreshenHelpers()
     {
-        bool Quiet() => working.Count == 0 && reading is null && !updating && !lookingNow;
+        bool Quiet() => working.Count == 0 && reading is null && !updating && !probing;
         bool whole = true;
         try
         {
@@ -1531,7 +1553,8 @@ public sealed class MainViewModel : Observable
     /// <summary>A followed list has new videos and they were queued: the window says so quietly.</summary>
     public event Action<string, string>? Followed;
     private CancellationTokenSource? looking;
-    private bool lookingNow;
+    /// <summary>A look at the followed lists is under way (for Settings), and whether it is reading with the engine right now.</summary>
+    private bool lookingNow, probing;
 
     /// <summary>The list on the card is followed: its new videos come in by themselves from now on.</summary>
     public bool Following
@@ -1540,16 +1563,16 @@ public sealed class MainViewModel : Observable
         set
         {
             if (info is not { ListId: { } list } read || value == Following) return;
-            saved.Follows.RemoveAll(f => f.ListId == list);
             if (value && Choices.FirstOrDefault(c => c.IsOn) is { } choice)
             {
+                // What the list holds today is not "new": only what comes after is fetched by itself. That has to be
+                // written down before the list counts as followed, or a later look would take the whole list.
+                if (!Lists.Add(Lists.Seen(list), Entries.Select(e => e.Id))) { Raise(nameof(Following)); return; }
                 var follow = new Follow { ListId = list, Url = read.Url, Title = read.Title, Checked = DateTimeOffset.UtcNow.ToUnixTimeSeconds() };
                 Fill(follow, read, choice);
                 saved.Follows.Add(follow);
-                // What the list holds today is not "new": only what comes after is fetched by itself.
-                var ids = Entries.Select(e => e.Id).ToArray();
-                _ = Task.Run(() => Lists.Add(Lists.Seen(list), ids));
             }
+            else saved.Follows.RemoveAll(f => f.ListId == list);
             Raise(nameof(Following)); FollowList(); SaveSoon();
         }
     }
@@ -1591,7 +1614,7 @@ public sealed class MainViewModel : Observable
         foreach (var f in saved.Follows)
         {
             string kind = f.Height == 0 ? "Audio only " + f.Type.ToUpperInvariant() : f.Label + " " + (f.Type == "orig" ? "" : f.Type.ToUpperInvariant());
-            string news = f.Checked == 0 ? "not looked at yet" : f.LastNew > 0 ? $"{f.LastNew} new {Words.When(DateTimeOffset.FromUnixTimeSeconds(f.Checked).LocalDateTime)}" : "nothing new";
+            string news = f.Problem is { } trouble ? trouble : f.Checked == 0 ? "not looked at yet" : f.LastNew > 0 ? $"{f.LastNew} new {Words.When(DateTimeOffset.FromUnixTimeSeconds(f.Checked).LocalDateTime)}" : "nothing new";
             FollowRows.Add(new FollowRow { Of = f, Title = f.Title, Detail = kind.Trim() + " · " + news });
         }
     }
@@ -1604,7 +1627,8 @@ public sealed class MainViewModel : Observable
     /// <summary>
     /// Reads each followed list that is due (once a day), quietly: a flat read, the list's videos and nothing more. The
     /// videos not taken before and not there when it was followed are queued as one download, the way the list was
-    /// taken, joining its folder from last time. Never while the engine is being replaced.
+    /// taken, joining its folder from last time. The engine is only reached for while it is not being replaced, and
+    /// each read has a deadline. A list stopped meanwhile, or the app closing, queues nothing.
     /// </summary>
     private async Task FollowAll(bool force)
     {
@@ -1612,43 +1636,63 @@ public sealed class MainViewModel : Observable
         lookingNow = true; Raise(nameof(FollowingText));
         var cts = looking = new CancellationTokenSource();
         var news = new List<(string Title, int Count)>();
+        bool Live(Follow f) => !closing && !cts.IsCancellationRequested && saved.Follows.Contains(f);
         try
         {
             foreach (var f in saved.Follows.ToArray())
             {
-                if (closing || cts.IsCancellationRequested) break;
+                if (!Live(f)) continue;
                 long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
                 if (!force && now - f.Checked < 24 * 3600) continue;
-                while ((updating || engineBusy) && !closing) await Task.Delay(1000, cts.Token);
                 if (Engine.NeedsDeno(f.Url) && !Engine.HasDeno) continue;
+                // A folder that is not there now (a drive unplugged): nothing is queued elsewhere, and nothing counts as seen.
+                if (!Directory.Exists(f.Dir)) { f.Problem = "its folder is not there"; f.Checked = now - 23 * 3600; continue; }
+                while ((updating || engineBusy) && !closing) await Task.Delay(1000, cts.Token);
+                if (!Live(f)) continue;
                 VideoInfo read;
-                try { read = await Engine.ProbeAsync(f.Url, cts.Token); }
-                catch (EngineException) { f.Checked = now - 23 * 3600; continue; }   // tried again in an hour
-                if (!saved.Follows.Contains(f)) continue;   // stopped while it was being read
+                probing = true;
+                try
+                {
+                    using var limit = CancellationTokenSource.CreateLinkedTokenSource(cts.Token);
+                    limit.CancelAfter(TimeSpan.FromMinutes(3));
+                    try { read = await Engine.ProbeAsync(f.Url, limit.Token); }
+                    // A private list read signed in when it was followed is read signed in again.
+                    catch (EngineException e) when (Engine.SignIn.Length > 0 && Engine.WantsSignIn(e.Raw)) { read = await Engine.ProbeAsync(f.Url, limit.Token, signIn: true); }
+                }
+                catch (EngineException e) { f.Problem = "could not be read: " + e.Message; f.Checked = now - 23 * 3600; continue; }   // tried again in an hour
+                catch (OperationCanceledException) when (!cts.IsCancellationRequested) { f.Problem = "did not answer in time"; f.Checked = now - 23 * 3600; continue; }
+                finally { probing = false; }
+                if (!Live(f)) continue;
                 var taken = await Task.Run(() => Lists.Taken(f.ListId));
                 var seen = await Task.Run(() => Lists.Taken(Lists.Seen(f.ListId)));
-                var fresh = read.Entries.Select((e, i) => (e.Id, Number: i + 1)).Where(e => e.Id.Length > 0 && !taken.Contains(e.Id) && !seen.Contains(e.Id)).ToList();
-                // Already waiting in the list from an earlier look (not yet taken): not queued twice.
+                var fresh = read.Entries.Select(e => e.Id).Where(id => id.Length > 0 && !taken.Contains(id) && !seen.Contains(id)).Distinct().ToList();
+                // Already waiting in the list from an earlier look (not yet taken): not queued twice. A whole-list
+                // download of the same list waiting or running covers every video; this one rechecks when its turn comes.
                 var queued = Items.Where(i => !i.Gone && i.Req.ListId == f.ListId && i.State is not (ItemState.Done or ItemState.Failed) && i.Req.Ids is not null).SelectMany(i => i.Req.Ids!).ToHashSet();
-                fresh.RemoveAll(e => queued.Contains(e.Id));
-                f.Checked = now; f.LastNew = fresh.Count;
+                fresh.RemoveAll(queued.Contains);
+                if (!Live(f)) continue;
+                f.Checked = now; f.LastNew = fresh.Count; f.Problem = null;
                 if (read.Title.Length > 0) f.Title = read.Title;
                 if (fresh.Count == 0) continue;
-                await Task.Run(() => Lists.Add(Lists.Seen(f.ListId), fresh.Select(e => e.Id)));
-                string dir = Directory.Exists(f.Dir) ? f.Dir : saveDir;
-                var req = new Request
+                // The row is in the list and on disk before its videos count as seen: a crash in between queues them
+                // again next time instead of losing them. It picks the videos by their ids alone: places in a list shift.
+                foreach (var batch in fresh.Chunk(Engine.MostIds))
                 {
-                    Url = f.Url, Height = f.Height, Type = f.Type, Dir = dir, Subs = f.Subs, SubLang = f.SubLang, Quality = f.Quality, Names = f.Names,
-                    Playlist = true, ListId = f.ListId, Adding = true, AddTo = Lists.Folder(f.ListId, dir), Followed = true,
-                    Ids = fresh.Select(e => e.Id).ToArray(), Items = string.Join(',', fresh.Select(e => e.Number)),
-                };
-                var item = new DownloadItem { Req = req, Label = f.Label, Title = f.Title + (fresh.Count == 1 ? ": 1 new" : $": {fresh.Count} new") };
-                item.State = ItemState.Queued;
-                Add(item);
-                if (read.ThumbUrl.Length > 0 && await Thumbs.FetchAsync(read.ThumbUrl, cts.Token) is { } picture)
-                {
-                    if (item.Gone) picture.Dispose(); else { item.Thumb = picture; Thumbs.Keep(picture, item.Id); }
+                    var req = new Request
+                    {
+                        Url = f.Url, Height = f.Height, Type = f.Type, Dir = f.Dir, Subs = f.Subs, SubLang = f.SubLang, Quality = f.Quality, Names = f.Names,
+                        Playlist = true, ListId = f.ListId, Adding = true, AddTo = Lists.Folder(f.ListId, f.Dir), Followed = true, Ids = batch,
+                    };
+                    var item = new DownloadItem { Req = req, Label = f.Label, Title = f.Title + (batch.Length == 1 ? ": 1 new" : $": {batch.Length} new") };
+                    item.State = ItemState.Queued;
+                    Add(item);
+                    if (read.ThumbUrl.Length > 0 && await Thumbs.FetchAsync(read.ThumbUrl, cts.Token) is { } picture)
+                    {
+                        if (item.Gone) picture.Dispose(); else { item.Thumb = picture; Thumbs.Keep(picture, item.Id); }
+                    }
                 }
+                SaveNow();
+                await Task.Run(() => Lists.Add(Lists.Seen(f.ListId), fresh));
                 news.Add((f.Title, fresh.Count));
                 Pump();
             }
@@ -1658,7 +1702,7 @@ public sealed class MainViewModel : Observable
         finally
         {
             lookingNow = false; if (looking == cts) looking = null;
-            if (!closing) { FollowList(); SaveSoon(); }
+            if (!closing) { FollowList(); SaveSoon(); FreshenDaily(); }   // an engine update put off for the look can go in now
         }
         if (news.Count > 0 && !closing)
         {
@@ -1752,7 +1796,14 @@ public static class Thumbs
     {
         try
         {
-            byte[] bytes = await Net.Http.GetByteArrayAsync(url, ct);
+            // A picture is small: anything past 8 MB is not one, and is not read.
+            using var response = await Net.Http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct);
+            if (!response.IsSuccessStatusCode || response.Content.Headers.ContentLength > 8 << 20) return null;
+            await using var from = await response.Content.ReadAsStreamAsync(ct);
+            using var into = new MemoryStream();
+            var buffer = new byte[1 << 16]; int n;
+            while ((n = await from.ReadAsync(buffer, ct)) > 0) { if (into.Length + n > 8 << 20) return null; into.Write(buffer, 0, n); }
+            byte[] bytes = into.ToArray();
             return await Task.Run(() => { using var s = new MemoryStream(bytes); return Bitmap.DecodeToWidth(s, 336, BitmapInterpolationMode.MediumQuality); }, ct);
         }
         catch (Exception e) when (e is HttpRequestException or IOException or OperationCanceledException or InvalidOperationException or ArgumentException or NotSupportedException) { return null; }

@@ -376,6 +376,8 @@ public sealed class Follow
     /// <summary>When it was last looked at (Unix seconds), and what that look found.</summary>
     public long Checked { get; set; }
     public int LastNew { get; set; }
+    /// <summary>Why the last look found nothing (the list could not be read, its folder is gone), or null.</summary>
+    public string? Problem { get; set; }
 }
 
 /// <summary>A followed list, as Settings shows it.</summary>
@@ -449,21 +451,23 @@ public static class Lists
         return ids;
     }
 
-    public static void Add(string? listId, IEnumerable<string> ids)
+    /// <summary>Notes ids for a list. False when they could not be written.</summary>
+    public static bool Add(string? listId, IEnumerable<string> ids)
     {
-        if (string.IsNullOrEmpty(listId) || Store.Off) return;
+        if (string.IsNullOrEmpty(listId) || Store.Off) return !string.IsNullOrEmpty(listId);
         lock (one)
             try
             {
                 var have = Taken(listId);
                 var fresh = ids.Where(id => id.Length > 0 && have.Add(id)).ToList();
-                if (fresh.Count == 0) return;
+                if (fresh.Count == 0) return true;
                 Directory.CreateDirectory(Dir);
                 string file = FileFor(listId);
                 if (!System.IO.File.Exists(file)) fresh.Insert(0, "# " + listId);
                 System.IO.File.AppendAllLines(file, fresh);
+                return true;
             }
-            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return false; }
     }
 
     /// <summary>For a check: one id taken out of a list's memory, as if the list had just gained that video.</summary>
