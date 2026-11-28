@@ -40,6 +40,8 @@ public sealed class VideoInfo
     public string Url = "", Title = "", By = "", ThumbUrl = "", Site = "";
     public double Duration;
     public bool IsPlaylist, HasSubs, SignIn;
+    /// <summary>The link is a plain file that is neither video nor sound (a program, a zip, a document).</summary>
+    public bool NotMedia;
     /// <summary>The videos of a playlist, in order, for picking some of them.</summary>
     public readonly List<(string Id, string Title, double Duration)> Entries = [];
     public int Count;
@@ -258,6 +260,7 @@ public static class Engine
             try
             {
                 var info = await Task.Run(() => Parse(file, url), ct);
+                if (info.NotMedia) { TryDelete(file); throw new EngineException(NotMediaText); }
                 info.SignIn = signIn;
                 // A playlist's details are not reused. Nor are details read while signed in: they can carry the session
                 // inside them, and must not outlive the run or a later "Off" in Settings. The download reads the page again.
@@ -284,6 +287,8 @@ public static class Engine
             Site = Str(root, "extractor_key") ?? Str(root, "extractor") ?? "",
             Duration = Num(root, "duration"),
         };
+        // A link straight to a file: yt-dlp takes anything, and marks what it cannot name as a kind of video or sound.
+        info.NotMedia = root.TryGetProperty("direct", out var direct) && direct.ValueKind == JsonValueKind.True && Str(root, "ext") == NotMediaExt;
         if (Str(root, "_type") == "playlist")
         {
             info.IsPlaylist = true;
@@ -338,6 +343,10 @@ public static class Engine
 
     // ---- downloading ----------------------------------------------------------------------------------------------
 
+    /// <summary>What yt-dlp calls the kind of a file it does not know as video or sound.</summary>
+    private const string NotMediaExt = "unknown_video";
+    public const string NotMediaText = "That link is a file, not a video or sound. A browser will download it.";
+
     public const string ProgressMark = "GRAB|", TitleMark = "GRABT|", ListMark = "GRABL|", FileMark = "GRABF|";
 
     /// <summary>The command line for a download. <paramref name="cookies"/> is a private copy of the cookies file, if one was made; delete it when the run ends.</summary>
@@ -361,8 +370,12 @@ public static class Engine
         if (r.SignIn) a.AddRange(CookieArgs(out cookies));
         if (r.Items is { Length: > 0 }) a.AddRange(["--playlist-items", r.Items]);
         // The picked videos by their own ids as well (see Request.Ids). Very long lists skip this to keep the command line sane.
+        // A link queued unread can turn out to be a plain file (a program, a zip): that is never fetched as if it were
+        // a video. Both conditions go in one filter; two separate filters would mean either one is enough.
+        string only = "ext!=" + NotMediaExt;
         if (r.Ids is { Length: > 0 and <= 1500 } ids && ids.All(id => id.Length > 0))
-            a.AddRange(["--match-filters", "id~='^(" + string.Join('|', ids.Select(Regex.Escape)) + ")$'"]);
+            only += " & id~='^(" + string.Join('|', ids.Select(Regex.Escape)) + ")$'";
+        a.AddRange(["--match-filters", only]);
         if (r.Height == 0)
         {
             a.AddRange(["-x", "-f", r.Type == "m4a" ? "ba[ext=m4a]/ba/b" : "ba/b"]);

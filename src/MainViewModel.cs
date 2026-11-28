@@ -506,7 +506,9 @@ public sealed class MainViewModel : Observable
                 string? announced = item.Announced, list = item.IsList || item.Req.Playlist ? item.ListName ?? item.Title : null;
                 // Cancel is honored up to the moment the files are made visible; from there the delivery is carried through.
                 var (file, bytes, problem) = await Task.Run(() => Engine.Deliver(item.Req, item.Id, announced, list, () => item.Gone));
-                if (problem is null) { item.File = file; item.Bytes = bytes; done = true; } else error = problem;
+                if (problem is null) { item.File = file; item.Bytes = bytes; done = true; }
+                // Nothing made and nothing announced, for a link that was queued unread: it was turned away as a plain file.
+                else error = item.NeedsTitle && announced is null && item.Announced is null && !item.IsList ? Engine.NotMediaText : problem;
             }
         }
         catch (EngineException e) { error = e.Message; }
