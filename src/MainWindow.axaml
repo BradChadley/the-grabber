@@ -263,10 +263,11 @@
         <l:Reveal IsOpen="{Binding HasItems}">
         <StackPanel>
         <Panel Margin="0,36,0,14">
-          <!-- The list's name: GRABBED, heavy and quiet white in the wordmark's typeface, with how many are in it in coral. -->
+          <!-- The list's name: how many are in it in coral, then GRABBED, heavy and quiet white in the wordmark's typeface. -->
           <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="12" AutomationProperties.Name="Grabbed">
-            <TextBlock Text="GRABBED" FontFamily="Segoe UI" FontWeight="Black" FontSize="30" LetterSpacing="4" Foreground="{StaticResource Text}" VerticalAlignment="Center" />
             <TextBlock Text="{Binding GrabbedCount}" FontFamily="Segoe UI" FontWeight="Black" FontSize="30" Foreground="{StaticResource Loud}" VerticalAlignment="Center" />
+            <!-- The last letter's spacing is given back, so the pair sits truly centered. -->
+            <TextBlock Text="GRABBED" FontFamily="Segoe UI" FontWeight="Black" FontSize="30" LetterSpacing="4" Margin="0,0,-4,0" Foreground="{StaticResource Text}" VerticalAlignment="Center" />
           </StackPanel>
           <!-- When more than one did not work, they can all go again at once. -->
           <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center" Spacing="4" Margin="0,0,-4,0">
