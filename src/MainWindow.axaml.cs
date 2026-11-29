@@ -848,7 +848,7 @@ internal static class Demo
             // The panel stopped at steps along the way, drawn.
             var stage = window.Find<Stage>("Stage")!;
             window.ShowSettings(true); await Task.Delay(900);
-            foreach (int step in (int[])[8, 20, 40, 60, 80, 95, 100])
+            foreach (int step in (int[])[4, 10, 18, 22, 26, 30, 36, 41, 44, 50, 60, 80, 95, 100])
             {
                 stage.Progress = step / 100.0; await Task.Delay(250);
                 using var picture = new RenderTargetBitmap(new PixelSize((int)window.ClientSize.Width, (int)window.ClientSize.Height), new Vector(96, 96));

@@ -112,7 +112,12 @@ public sealed class Stage : Decorator
     public Sweep? Edge;
     public Control? Rows, Head;
     /// <summary>The part of the way by which the panel is solid.</summary>
-    public const double Shown = 0.3;
+    public const double Shown = 0.42;
+    /// <summary>
+    /// And by which, on the way out, it is gone: before the slow end of the motion, where a see-through outline over the
+    /// link box would linger as boxes within boxes.
+    /// </summary>
+    private const double Gone = 0.14;
     /// <summary>Called for each step, with the progress.</summary>
     public Action<double>? Moved;
     private const double Below = 12;   // air under the panel
@@ -145,7 +150,7 @@ public sealed class Stage : Decorator
             last = now;
             double t = Math.Min(1, at / long_);
             Progress = t >= 1 ? to : from + (to - from) * easing.Ease(t);
-            if (t < 1) top.RequestAnimationFrame(Step); else Settle();
+            if (t < 1) top.RequestAnimationFrame(Step); else { turn++; Settle(); }
         }
         top.RequestAnimationFrame(Step);
         // Frames stop coming when the window is minimized or covered up by the lock screen: it still gets where it was going.
@@ -168,12 +173,12 @@ public sealed class Stage : Decorator
         base.OnPropertyChanged(change);
         if (change.Property != ProgressProperty) return;
         double p = Progress;
-        if (Child is { } child) { child.IsVisible = p > 0 || ready; child.Opacity = Math.Clamp(p / Shown, 0, 1); }
+        if (Child is { } child) { child.IsVisible = p > 0 || ready; child.Opacity = Math.Clamp((p - Gone) / (Shown - Gone), 0, 1); }
         // A fade here makes each thing drawn see-through by itself, not the panel as a whole: rows, card and the screen
         // behind would all show through one another (that was the flash). So the panel fades in empty, and its rows are
         // drawn only once it is solid, under the sweep.
         if (Rows is { } rows) rows.Opacity = p >= Shown ? 1 : 0;
-        if (Head is { } head) head.Opacity = Math.Clamp((p - Shown * 0.7) / (Shown * 0.8), 0, 1);
+        if (Head is { } head) head.Opacity = Math.Clamp((p - Shown * 0.8) / (Shown * 0.5), 0, 1);
         Edge?.Set(p);
         Moved?.Invoke(p);
     }
@@ -224,7 +229,8 @@ public sealed class Sweep : Control
     {
         // It starts once there is a panel to see and is off the last row just as the panel comes to rest.
         at = Math.Clamp((p - Stage.Shown) / (1 - Stage.Shown), 0, 1);
-        IsVisible = p < 1; InvalidateVisual();
+        // Not while the panel is see-through: there are no rows to cover then, and the two would add up to a box in the box.
+        IsVisible = p >= Stage.Shown && p < 1; InvalidateVisual();
     }
     public override void Render(DrawingContext context)
     {
