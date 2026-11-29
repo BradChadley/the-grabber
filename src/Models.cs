@@ -58,6 +58,7 @@ public sealed class DownloadItem : Observable
     public bool Gone;
     /// <summary>For a followed list's row taken off before its videos came: how often each had been asked for, for Undo.</summary>
     public Dictionary<string, int>? Asked;
+    public Follow? AskedOf;
     /// <summary>Counts the times the row has been taken off or put back, so a fold that was undone does not remove it.</summary>
     public int Leaving;
     /// <summary>The removal can no longer be undone: what the download had half-made is to be deleted.</summary>

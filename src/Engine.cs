@@ -30,6 +30,8 @@ public sealed class Request
     public string? VideoKey { get; set; }
     /// <summary>A followed list's new videos, queued by the app itself.</summary>
     public bool Followed { get; set; }
+    /// <summary>Its files carry their video's id in front while in the working folder (rows queued by 0.4.0 do not).</summary>
+    public bool Marked { get; set; }
     public bool Sponsors { get; set; }
     public double Start { get; set; }
     /// <summary>0 = to the end.</summary>
@@ -567,7 +569,7 @@ public static class Engine
         };
         // A followed list's videos carry their own id in front while they are in the working folder (it comes off as they
         // land): two videos with one title and one place in the list can never be taken for each other.
-        if (r is { Followed: true, Adding: true }) a[^1] = "%(id).40B" + IdEnd + "%(playlist_index&{} - |)s" + NameFor(r.Names).Replace(".180B", ".136B").Replace(".160B", ".116B").Replace(".170B", ".126B");
+        if (r.Marked) a[^1] = "%(id).40B" + IdEnd + "%(playlist_index&{} - |)s" + NameFor(r.Names).Replace(".180B", ".136B").Replace(".160B", ".116B").Replace(".170B", ".126B");
         if (r.SignIn) a.AddRange(CookieArgs(out cookies));
         if (RateLimit.Length > 0) a.AddRange(["--limit-rate", RateLimit]);
         if (r.Items is { Length: > 0 }) a.AddRange(["--playlist-items", r.Items]);
@@ -1063,7 +1065,7 @@ public static class Engine
                 string place = r.AddTo is { } before && TryFolder(before, r.Dir) is { } known ? known : NewFolder(target);
                 foreach (string from in made)
                 {
-                    string to = MoveFree(from, Path.Combine(place, Bare(Path.GetFileName(from))), folder: false);
+                    string to = MoveFree(from, Path.Combine(place, r.Marked ? Bare(Path.GetFileName(from)) : Path.GetFileName(from)), folder: false);
                     lock (moved) moved.Add((Path.GetFileName(from), to));
                     landed?.Invoke(Path.GetFileName(from), place);
                 }

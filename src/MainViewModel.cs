@@ -847,11 +847,15 @@ public sealed class MainViewModel : Observable
                 string[] asked = followed ? item.Req.Ids ?? [] : [];
                 bool Stop() => item.Gone || item.StopFor is not null || closing;
                 // Each video counts as taken the moment its file is where it belongs, and not before.
+                var arrivedIds = new HashSet<string>(StringComparer.Ordinal);
                 void Landed(string name, string place)
                 {
                     Lists.SetFolder(item.Req.ListId, item.Req.Dir, place);
-                    // One file, one video: the last one noted under that name.
-                    if (pairs.LastOrDefault(p => string.Equals(p.Name, name, StringComparison.OrdinalIgnoreCase)).Id is { } id) Lists.Add(item.Req.ListId, [id]);
+                    // One file, one video. A name noted for two says nothing about which it is: neither counts as taken,
+                    // and at worst one comes a second time.
+                    if (pairs.Where(p => string.Equals(p.Name, name, StringComparison.OrdinalIgnoreCase)).Select(p => p.Id).Distinct().ToArray() is not [{ } id]) return;
+                    arrivedIds.Add(id);
+                    for (int go = 0; go < 4 && !Lists.Add(item.Req.ListId, [id]); go++) Thread.Sleep(150);
                 }
                 // Cancel is honored up to the moment the files are made visible; from there the delivery is carried through.
                 // Each file that reaches the folder is written down as it moves, so a list remembers it even when a
@@ -875,9 +879,7 @@ public sealed class MainViewModel : Observable
                 if (problem is null)
                 {
                     item.File = file; item.Bytes = bytes; done = true;
-                    var arrivedNow = moved.Select(m => m.From).ToHashSet(StringComparer.OrdinalIgnoreCase);
-                    int got = arrivedNow.Count(name => pairs.LastOrDefault(p => string.Equals(p.Name, name, StringComparison.OrdinalIgnoreCase)).Id is { } id && asked.Contains(id));
-                    if (got < asked.Length) { item.Label += $" · {got} of {asked.Length}"; item.Hit = Fits(item); Raise(nameof(FoundText)); }
+                    if (asked.Count(arrivedIds.Contains) is var got && got < asked.Length) { item.Label += $" · {got} of {asked.Length}"; item.Hit = Fits(item); Raise(nameof(FoundText)); }
                     if (Directory.Exists(Engine.StagePath(item.Req, item.Id))) Clean(item);   // it could not be removed just now: it is owed
                     Learn(item);
                 }
@@ -1134,7 +1136,8 @@ public sealed class MainViewModel : Observable
         // (Undo takes it back). A row that did finish says nothing about what it did not get.
         if (item.Req is { Followed: true, Ids: { } unwanted } && item.State != ItemState.Done && saved.Follows.FirstOrDefault(f => f.ListId == item.Req.ListId) is { } follow)
         {
-            item.Asked = unwanted.ToDictionary(id => id, id => follow.Tries.GetValueOrDefault(id));
+            item.AskedOf = follow;
+            item.Asked = unwanted.Distinct().ToDictionary(id => id, id => follow.Tries.GetValueOrDefault(id));
             foreach (string id in unwanted) follow.Tries[id] = Follow.Most;
         }
         Raise(nameof(GrabbedCount));
@@ -1204,8 +1207,9 @@ public sealed class MainViewModel : Observable
     {
         if (!item.Gone || item.Forgotten) return;
         saved.Cleanup.Remove(item.Id + "|" + item.Req.Dir);
-        if (item.Asked is { } before && saved.Follows.FirstOrDefault(f => f.ListId == item.Req.ListId) is { } list) foreach (var (id, tries) in before) list.Tries[id] = tries;
-        item.Asked = null;
+        // Only for the very follow it was taken from: the list may have been stopped and followed anew meanwhile.
+        if (item.Asked is { } before && item.AskedOf is { } list) foreach (var (id, tries) in before) list.Tries[id] = tries;
+        item.Asked = null; item.AskedOf = null;
         item.Gone = false; item.Leaving++; Raise(nameof(GrabbedCount));
         // Back as it was when finished or failed; anything unfinished comes back paused, so Resume carries on from
         // what it already has. One whose engine is still stopping is set to paused by its own run as it ends.
@@ -1741,7 +1745,7 @@ public sealed class MainViewModel : Observable
                     var req = new Request
                     {
                         Url = f.Url, Height = f.Height, Type = f.Type, Dir = f.Dir, Subs = f.Subs, SubLang = f.SubLang, Quality = f.Quality, Names = f.Names,
-                        Playlist = true, ListId = f.ListId, Adding = true, AddTo = Lists.Folder(f.ListId, f.Dir), Followed = true, Ids = batch,
+                        Playlist = true, ListId = f.ListId, Adding = true, AddTo = Lists.Folder(f.ListId, f.Dir), Followed = true, Marked = true, Ids = batch,
                     };
                     var item = new DownloadItem { Req = req, Label = f.Label, Title = f.Title + (batch.Length == 1 ? ": 1 new" : $": {batch.Length} new") };
                     item.State = ItemState.Queued;
