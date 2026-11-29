@@ -123,7 +123,11 @@ public sealed class Stage : Decorator
     /// <summary>Called for each step, with the progress.</summary>
     public Action<double>? Moved;
     private const double Below = 12;   // air under the panel
+    private const double Above = 44;   // the title strip
     private bool ready;
+    /// <summary>The way under way: where it set out (in progress and in height) and where it goes.</summary>
+    private double setOut, height, goal = 1;
+    private void SetOut(double to) { setOut = Progress; height = Progress <= 0 && From > 0 ? From : Progress <= 0 ? 0 : Bounds.Height; goal = to; }
 
     static Stage() => AffectsMeasure<Stage>(ProgressProperty);
     public Stage() { IsHitTestVisible = false; Background = Brushes.Transparent; }
@@ -131,12 +135,12 @@ public sealed class Stage : Decorator
     public override void Render(DrawingContext context) => context.FillRectangle(Background, new Rect(Bounds.Size));   // always there, so it takes the clicks beside the panel from the very moment it is to
 
     /// <summary>The panel is measured and laid out, not yet in view: what that costs is paid before anything moves.</summary>
-    public void Ready() { ready = Moving = IsHitTestVisible = true; InvalidateVisual(); if (Child is { } c) { c.Opacity = 0; c.IsVisible = true; } InvalidateMeasure(); }
+    public void Ready() { SetOut(1); ready = Moving = IsHitTestVisible = true; InvalidateVisual(); if (Child is { } c) { c.Opacity = 0; c.IsVisible = true; } InvalidateMeasure(); }
     public void Go(bool open)
     {
         // It takes the clicks until it is all the way back, so none lands on what is still behind it.
         ready = false; IsHitTestVisible = true; InvalidateVisual();
-        turn++; Moving = true;
+        turn++; Moving = true; SetOut(open ? 1 : 0);
         if (Reveal.Still || TopLevel.GetTopLevel(this) is not { } top) { Progress = open ? 1 : 0; Settle(); return; }
         // Out with a soft landing, back a little quicker. Turned around half-way, it takes half as long.
         double from = Progress, to = open ? 1 : 0, long_ = (open ? 480 : 420) * Math.Sqrt(Math.Abs(to - from)), at = 0;
@@ -192,8 +196,12 @@ public sealed class Stage : Decorator
         // Open, it asks for its own height only, and the place takes the taller of the two: what is behind may change.
         if (Progress >= 1) { From = 0; return new Size(0, child.DesiredSize.Height + Below); }
         double rest = Behind?.DesiredSize.Height ?? 0, full = Math.Max(rest, child.DesiredSize.Height + Below);   // (the window keeps it on the screen)
-        double start = From > 0 ? From : rest;
-        return new Size(0, start + (full - start) * Progress);
+        // Not past what the window may grow to, or it would stand still at that for part of the way.
+        if (TopLevel.GetTopLevel(this) is Window { WindowState: WindowState.Normal } w) full = Math.Max(Math.Min(full, w.MaxHeight - Above), Math.Min(rest, full));
+        // From the height it had when it set out to the one at the end of this way, whichever way: turned around, it does
+        // not go back to where it came from but on to where it belongs.
+        double end = goal > 0 ? full : rest, left = setOut == goal ? 0 : Math.Clamp((Progress - goal) / (setOut - goal), 0, 1);
+        return new Size(0, end + ((height > 0 ? height : rest) - end) * left);
     }
 
     protected override Size ArrangeOverride(Size size)

@@ -36,7 +36,7 @@ public partial class MainWindow : Window
         };
         Stage.Behind = Scroller; Stage.Edge = Edge; Stage.Rows = SheetScroll; Stage.Head = SheetHead; Stage.Moved = SheetMoved; Stage.Rested = SheetRested;
         // Back from maximized it would keep the height it had there.
-        PropertyChanged += (_, e) => { if (e.Property == WindowStateProperty && WindowState == WindowState.Normal) Dispatcher.UIThread.Post(() => { if (WindowState == WindowState.Normal) Refit(); }, DispatcherPriority.Background); };
+        PropertyChanged += (_, e) => { if (e.Property == WindowStateProperty && e.OldValue is (WindowState.Maximized or WindowState.FullScreen) && WindowState == WindowState.Normal) Dispatcher.UIThread.Post(() => { if (WindowState == WindowState.Normal) Refit(); }, DispatcherPriority.Background); };
         PositionChanged += (_, _) => { if (WindowState == WindowState.Normal && Screens.ScreenFromWindow(this) is { } on) MaxHeight = Math.Max(MinHeight, on.WorkingArea.Height / on.Scaling - 48); };
         SettingsLink.PointerEntered += (_, _) => MakeRows();
         SizeChanged += (_, _) => KeepOnScreen();
@@ -942,7 +942,7 @@ internal static class Demo
                 if (t > gap && f[k].At < 700) (gap, gapAt) = (t, f[k].At);
                 if (d != 0) { if (sign != 0 && Math.Sign(d) != sign) turns++; sign = Math.Sign(d); }
             }
-            lines += $"{(open ? "open " : "close")} {i / 2 + 1} | height {f[0].Height:0} to {f[^1].Height:0} | biggest step {jump:0} px at {jumpAt:0} ms, turned back {turns} | longest wait {gap:0} ms at {gapAt:0} | frames {f.Count(x => x.At < 600)} in 600 ms | call {call:0} ms | processor {used:0} ms | BLANK {blank.Count} of {looks} looks ({lit.Count} points) {string.Join(" ", blank.Take(4).Select(o => $"{o.At:0}ms"))} | light {odd.Count} {string.Join(" ", odd.Take(3).Select(o => $"{o.At:0}ms {o.Height} {o.Color:X6}"))}\n"
+            lines += $"{(open ? "open " : "close")} {i / 2 + 1} | {window.WindowState} at {window.Position} active {window.IsActive} | height {f[0].Height:0} to {f[^1].Height:0} | biggest step {jump:0} px at {jumpAt:0} ms, turned back {turns} | longest wait {gap:0} ms at {gapAt:0} | frames {f.Count(x => x.At < 600)} in 600 ms | call {call:0} ms | processor {used:0} ms | BLANK {blank.Count} of {looks} looks ({lit.Count} points) {string.Join(" ", blank.Take(4).Select(o => $"{o.At:0}ms"))} | light {odd.Count} {string.Join(" ", odd.Take(3).Select(o => $"{o.At:0}ms {o.Height} {o.Color:X6}"))}\n"
                 + "   " + string.Join(" ", f.Where((x, k) => k > 0 && x.At < 700).Select(x => $"{x.At:0}:{x.Height:0}")) + "\n";
         }
         // Pressed fast, in every rhythm: it always ends as it was last asked to.
