@@ -32,9 +32,11 @@ public partial class MainWindow : Window
         {
             // A drag of the window's edge switches the fitting off; the next change on screen switches it back on.
             if (e.PropertyName is nameof(MainViewModel.HasLink) or nameof(MainViewModel.HasInfo) or nameof(MainViewModel.HasItems) or nameof(MainViewModel.More) or nameof(MainViewModel.Picking) or nameof(MainViewModel.HasError) or nameof(MainViewModel.Signing) or nameof(MainViewModel.HasUndoNote))
-                if (WindowState == WindowState.Normal && SizeToContent != SizeToContent.Height) SizeToContent = SizeToContent.Height;
+                if (WindowState == WindowState.Normal && SizeToContent != SizeToContent.Height) Refit();
         };
         Stage.Behind = Scroller; Stage.Edge = Edge; Stage.Rows = SheetScroll; Stage.Head = SheetHead; Stage.Moved = SheetMoved; Stage.Rested = SheetRested;
+        // Back from maximized it would keep the height it had there.
+        PropertyChanged += (_, e) => { if (e.Property == WindowStateProperty && WindowState == WindowState.Normal) Dispatcher.UIThread.Post(() => { if (WindowState == WindowState.Normal) Refit(); }, DispatcherPriority.Background); };
         PositionChanged += (_, _) => { if (WindowState == WindowState.Normal && Screens.ScreenFromWindow(this) is { } on) MaxHeight = Math.Max(MinHeight, on.WorkingArea.Height / on.Scaling - 48); };
         SettingsLink.PointerEntered += (_, _) => MakeRows();
         SizeChanged += (_, _) => KeepOnScreen();
@@ -398,6 +400,17 @@ public partial class MainWindow : Window
     private void SettingsClick(object? sender, RoutedEventArgs e) => ShowSettings(!settingsOpen);
     private void ScrimPressed(object? sender, PointerPressedEventArgs e) { if (e.Source != Stage) return; e.Handled = true; if (!Sheet.Bounds.Contains(e.GetPosition(Stage))) ShowSettings(false); /* a press on the panel while it is still coming is not one beside it */ }
 
+    /// <summary>
+    /// The window is fitted to what is in it again. Everything from the window down is measured anew: a part measured
+    /// alone would be given the limit it had before, find it has no room, and nobody would ask the window to grow.
+    /// </summary>
+    private void Refit()
+    {
+        SizeToContent = SizeToContent.Height;
+        InvalidateMeasure();
+        for (Control? c = Stage; c is not null && c != this; c = c.GetVisualParent() as Control) c.InvalidateMeasure();
+        Scroller.InvalidateMeasure();
+    }
     private void MakeRows() { if (SheetRows.Content is null && Resources["SettingsRows"] is Avalonia.Controls.Templates.IDataTemplate rows) SheetRows.Content = rows.Build(vm); }
     private void SheetMoved(double p)
     {
@@ -417,8 +430,9 @@ public partial class MainWindow : Window
         SheetScroll.VerticalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Hidden;
         Sheet.IsHitTestVisible = false;
         if (!open) { LinkBox.Focus(); Stage.Go(false); return; }
-        // A height the user chose by hand is kept (the rows scroll in it), unless it leaves no room to speak of.
-        if (WindowState == WindowState.Normal && SizeToContent != SizeToContent.Height && ClientSize.Height < 420) SizeToContent = SizeToContent.Height;
+        // The window's height is its own business: one that had been pulled to another height glides from there.
+        bool refit = WindowState == WindowState.Normal && SizeToContent != SizeToContent.Height;
+        if (refit && Stage.Progress <= 0) Stage.From = Stage.Bounds.Height;
         MakeRows();
         Sheet.IsEnabled = true;
         vm.ReadApp();
@@ -427,9 +441,11 @@ public partial class MainWindow : Window
         if (Stage.Progress <= 0 && !Reveal.Still)
         {
             Stage.Ready();
+            if (refit) Refit();   // only now: the place already asks for the height it has
             for (int i = 0; i < 2; i++) { var next = new TaskCompletionSource(); RequestAnimationFrame(_ => next.TrySetResult()); await Task.WhenAny(next.Task, Task.Delay(120)); }
             if (mine != sheetTurn) return;   // sent back before it began
         }
+        else if (refit) Refit();
         Stage.Go(true);
     }
     /// <summary>The panel has come to rest, open or closed.</summary>
@@ -835,6 +851,37 @@ internal static class Demo
     /// Opens and folds "More choices" eight times and notes how the frames came: how many, the longest wait between two,
     /// and how much processor time the whole thing took. This is the app's heaviest animation (the card re-lays out every frame).
     /// </summary>
+    /// <summary>The window still fits itself to what is in it, after everything a person does to a window.</summary>
+    private static async void Fitting(MainWindow window, MainViewModel vm, VideoInfo info)
+    {
+        await Task.Delay(1500);
+        nint hwnd = window.TryGetPlatformHandle()!.Handle; string lines = "";
+        string H() => $"{window.ClientSize.Height:0}";
+        async Task Look(string what)
+        {
+            string at = H(), mode = window.SizeToContent.ToString(); double max = window.MaxHeight;
+            double last = window.ClientSize.Height, jump = 0; bool watch = true;
+            void Frame(TimeSpan _) { double h = window.ClientSize.Height; if (Math.Abs(h - last) > Math.Abs(jump)) jump = h - last; last = h; if (watch) window.RequestAnimationFrame(Frame); }
+            window.RequestAnimationFrame(Frame);
+            window.ShowSettings(true); await Task.Delay(1000); string open = H() + $" (biggest step {jump:0})"; jump = 0; watch = false; window.ShowSettings(false); await Task.Delay(1000); string closed = H();
+            vm.LinkText = info.Url; vm.Show(info, null); await Task.Delay(900); string card = H();
+            window.ShowSettings(true); await Task.Delay(1000); string over = H(); window.ShowSettings(false); await Task.Delay(1000);
+            vm.Clear(); await Task.Delay(1300);
+            lines += $"{what,-34} | {mode} max {max:0} | at rest {at} | Settings {open}, closed {closed} | a link's card {card}, Settings over it {over} | cleared {H()}\n";
+        }
+        await Look("fresh");
+        Native.Move(hwnd, 30, 20, 0, 0); await Task.Delay(300); await Look("moved");
+        Native.Show(hwnd, 3); await Task.Delay(600); Native.Show(hwnd, 9); await Task.Delay(600); await Look("maximized and restored");
+        Native.Show(hwnd, 6); await Task.Delay(600); Native.Show(hwnd, 9); await Task.Delay(600); await Look("minimized and restored");
+        Native.Show(hwnd, 3); await Task.Delay(600); window.ShowSettings(true); await Task.Delay(900); Native.Show(hwnd, 9); await Task.Delay(700); string within = H(); window.ShowSettings(false); await Task.Delay(1000); lines += $"restored with Settings open: {within}, closed {H()}\n"; await Look("after that");
+        Native.Drag(hwnd, 0, 60); await Task.Delay(500); await Look("edge dragged 60 taller");
+        Native.Drag(hwnd, 0, 200); await Task.Delay(500); await Look("edge dragged 200 taller");
+        Native.Drag(hwnd, 0, -80); await Task.Delay(500); await Look("edge dragged 80 shorter");
+        Native.Drag(hwnd, 60, 0); await Task.Delay(500); await Look("edge dragged wider");
+        File.WriteAllText(Environment.GetEnvironmentVariable("GRAB_LOG") ?? Path.Combine(Engine.DataDir, "sheet.log"), lines);
+        window.Close();
+    }
+
     /// <summary>
     /// How Settings opens and closes: each frame's time and the window's height, and, a thousand times a second, the
     /// color of the window's own lower edge, so a moment of unpainted window is caught however short. Nothing but the
@@ -1014,6 +1061,7 @@ internal static class Demo
             vm.Picking = true; vm.Toggle(vm.Entries[2]); vm.Toggle(vm.Entries[6]);
         }
         if (State == "hover") { vm.DemoRows(); Hover(window); return; }
+        if (State == "fit") { Fitting(window, vm, info); return; }
         if (State is "sheet" or "sheet-full") { if (State == "sheet-full") { vm.LinkText = info.Url; vm.Show(info, null); vm.DemoRows(); } SheetMotion(window); return; }
         if (State == "motion") { vm.LinkText = info.Url; vm.Show(info, null); Motion(window, vm); }
         if (Shot is null) return;

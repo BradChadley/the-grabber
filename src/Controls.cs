@@ -111,6 +111,8 @@ public sealed class Stage : Decorator
     /// <summary>The soft edge over the rows.</summary>
     public Sweep? Edge;
     public Control? Rows, Head;
+    /// <summary>The height the place had when the panel was asked for, when that is not its own (an edge was dragged, the window was restored): the glide starts from there. 0 for its own.</summary>
+    public double From;
     /// <summary>The part of the way by which the panel is solid.</summary>
     public const double Shown = 0.42;
     /// <summary>
@@ -163,7 +165,7 @@ public sealed class Stage : Decorator
     private void Settle()
     {
         Moving = false;
-        if (Progress <= 0) { IsHitTestVisible = false; if (Child is { } child) child.IsVisible = false; }
+        if (Progress <= 0) { From = 0; IsHitTestVisible = false; if (Child is { } child) child.IsVisible = false; }
         Moved?.Invoke(Progress); Rested?.Invoke(Progress);
     }
     public Action<double>? Rested;
@@ -188,9 +190,10 @@ public sealed class Stage : Decorator
         if (Child is not { IsVisible: true } child) return default;
         child.Measure(new Size(available.Width, double.PositiveInfinity));
         // Open, it asks for its own height only, and the place takes the taller of the two: what is behind may change.
-        if (Progress >= 1) return new Size(0, child.DesiredSize.Height + Below);
-        double rest = Behind?.DesiredSize.Height ?? 0, full = Math.Min(Math.Max(rest, child.DesiredSize.Height + Below), available.Height);
-        return new Size(0, rest + (full - rest) * Progress);
+        if (Progress >= 1) { From = 0; return new Size(0, child.DesiredSize.Height + Below); }
+        double rest = Behind?.DesiredSize.Height ?? 0, full = Math.Max(rest, child.DesiredSize.Height + Below);   // (the window keeps it on the screen)
+        double start = From > 0 ? From : rest;
+        return new Size(0, start + (full - start) * Progress);
     }
 
     protected override Size ArrangeOverride(Size size)
@@ -201,7 +204,7 @@ public sealed class Stage : Decorator
         double open = size.Height, closed = size.Height;
         if (TopLevel.GetTopLevel(this) is Window { WindowState: WindowState.Normal, SizeToContent: SizeToContent.Height } w2)
         {
-            closed = Math.Min(rest, size.Height);
+            closed = Math.Min(From > 0 ? From : rest, size.Height);
             open = Math.Max(size.Height, Math.Min(want + Below, w2.MaxHeight - w2.ClientSize.Height + size.Height));
         }
         double tall = Math.Min(want, open - Below), small = Math.Max(72, Math.Min(tall * 0.62, closed - Below - 24));

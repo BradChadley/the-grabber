@@ -71,6 +71,14 @@ internal static partial class Native
     [LibraryImport("user32.dll", EntryPoint = "SystemParametersInfoW")] [return: MarshalAs(UnmanagedType.Bool)]
     private static partial bool SystemParametersInfo(uint action, uint param, out int value, uint flags);
 
+    // For a check of how the window fits itself (Demo.Fitting): what a person's hand on the window's edge sends.
+    [LibraryImport("user32.dll")] private static partial nint SendMessageW(nint window, uint message, nint w, nint l);
+    [LibraryImport("user32.dll")] private static partial int GetWindowRect(nint window, out Box box);
+    [LibraryImport("user32.dll")] private static partial int SetWindowPos(nint window, nint after, int x, int y, int w, int h, uint flags);
+    public static void Move(nint window, int dx, int dy, int dw, int dh) { GetWindowRect(window, out var b); SetWindowPos(window, 0, b.L + dx, b.T + dy, b.R - b.L + dw, b.B - b.T + dh, 0x14); }
+    public static void Show(nint window, int how) => ShowWindow(window, how == 3 || how == 9 && !IsIconic(window) ? (how == 3 ? 3 : 4) : how == 9 ? 4 : 7);
+    public static void Drag(nint window, int dw, int dh) { SendMessageW(window, 0x231, 0, 0); Move(window, 0, 0, dw, dh); SendMessageW(window, 0x232, 0, 0); }
+
     // For a check of the window's own motion (Demo.SheetMotion).
     [LibraryImport("user32.dll")] private static partial nint GetDC(nint window);
     [LibraryImport("user32.dll")] private static partial int ReleaseDC(nint window, nint dc);
