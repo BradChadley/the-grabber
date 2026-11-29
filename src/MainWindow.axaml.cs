@@ -36,7 +36,7 @@ public partial class MainWindow : Window
         };
         SizeChanged += (_, _) => KeepOnScreen();
         if (Reveal.Still) Classes.Add("still");
-        Activated += async (_, _) => { Notice.Hide(Handle); await LookAtClipboard(); };
+        Activated += async (_, _) => { Notice.Hide(Handle); vm.Returned(); await LookAtClipboard(); };
         // A link dragged from a browser can be dropped anywhere on the window.
         DragDrop.SetAllowDrop(this, true);
         AddHandler(DragDrop.DragOverEvent, (_, e) => { bool text = e.DataTransfer.Contains(DataFormat.Text); e.DragEffects = text ? DragDropEffects.Copy : DragDropEffects.None; LinkCard.Classes.Set("drop", text); });
@@ -218,6 +218,7 @@ public partial class MainWindow : Window
     private void UndoClick(object? sender, RoutedEventArgs e) => UndoLast();
     private void UndoLast() { if (vm.Undo()) { LinkBox.Focus(); LinkBox.CaretIndex = vm.LinkText.Length; } }
     private void UseClipClick(object? sender, RoutedEventArgs e) => vm.UseClipboard();
+    private void RetryClick(object? sender, RoutedEventArgs e) { vm.Retry(); LinkBox.Focus(); }
     private async void GetEngineClick(object? sender, RoutedEventArgs e) => await vm.GetEngine();
     private void ChoiceClick(object? sender, RoutedEventArgs e) { if ((sender as Control)?.DataContext is Choice choice) vm.Pick(choice); }
     private void MoreClick(object? sender, RoutedEventArgs e) => vm.More = !vm.More;
@@ -473,6 +474,43 @@ internal static class Demo
         if (Environment.GetEnvironmentVariable("GRAB_SOUNDDIR") is { Length: > 0 } soundDir) { Directory.CreateDirectory(soundDir); vm.SoundDir = soundDir; Note($"sound to | {vm.SoundDirText}"); }
         if (Environment.GetEnvironmentVariable("GRAB_NAMES") is { Length: > 0 } names) { vm.SetNames(names); Note($"names | {vm.NamesText} | {vm.NamesExample}"); }
         string? act0 = Environment.GetEnvironmentVariable("GRAB_ACT");
+        if (act0 == "signin")
+        {
+            // Every way a sign-in can come or change, with a stand-in engine (work/standin) and stand-in browser folders.
+            string box = Environment.GetEnvironmentVariable("GRAB_PROFILES")!, calls = Path.Combine(box, "calls.txt"), good = Path.Combine(box, "good"), jar = Path.Combine(box, "jar.txt");
+            string ff = Path.Combine(box, "Mozilla", "Firefox", "Profiles", "a.default", "cookies.sqlite"), chrome = Path.Combine(box, "Google", "Chrome", "User Data"), db = Path.Combine(chrome, "Default", "Network", "Cookies");
+            foreach (string f in new[] { ff, db }) { Directory.CreateDirectory(Path.GetDirectoryName(f)!); File.WriteAllText(f, "x"); }
+            int Calls() => File.Exists(calls) ? File.ReadAllLines(calls).Length : 0;
+            async Task<bool> Until(Func<bool> ok, double s) { var w = System.Diagnostics.Stopwatch.StartNew(); while (!ok() && w.Elapsed.TotalSeconds < s) await Task.Delay(50); return ok(); }
+            async Task Fresh(string source) { vm.Clear(); vm.SetSignIn(source); File.Delete(good); await Task.Delay(300); vm.LinkText = link; await Until(() => vm.HasError || vm.HasInfo, 60); }
+            string Say() => $"card {vm.HasInfo} | error {vm.HasError} | retry {vm.CanRetry} | change {vm.CanSignIn} | {vm.Error}";
+            await Fresh(""); Note("1 off | " + Say()); await Task.Delay(500); Snap("off");
+            File.WriteAllText(good, ""); vm.SetSignIn("firefox"); Note($"1 picking Firefox reads it by itself: {await Until(() => vm.HasInfo, 30)}");
+            await Fresh("firefox"); Note("2 firefox | " + Say());
+            int before = Calls(); await Task.Delay(12000); Note($"2 nothing changed for 12 s: {Calls() - before} tries");
+            File.WriteAllText(good, ""); File.AppendAllText(ff, "signed in"); Note($"2 signing in reads it by itself: {await Until(() => vm.HasInfo, 30)}");
+            await Fresh("firefox"); before = Calls(); var busy = System.Diagnostics.Stopwatch.StartNew();
+            while (busy.Elapsed.TotalSeconds < 60) { File.AppendAllText(ff, "."); await Task.Delay(500); }
+            Note($"3 a browser in use for 60 s: {(Calls() - before) / 2.0} tries (a try is a read signed out, then signed in) | {Say()}");
+            File.WriteAllText(good, ""); File.AppendAllText(ff, "!"); vm.Returned(); await Task.Delay(8200); vm.Returned(); Note($"3 coming back to the window reads it: {await Until(() => vm.HasInfo, 20)}");
+            await Fresh("firefox"); File.WriteAllText(good, ""); vm.Retry(); Note($"4 Try again reads it: {await Until(() => vm.HasInfo, 30)}");
+            File.WriteAllText(jar, "# Netscape HTTP Cookie File\nbad"); await Fresh("file:" + jar); Note("5 file | " + Say());
+            File.WriteAllText(jar, "# Netscape HTTP Cookie File\ngood-one"); Note($"5 a fresh file reads it by itself: {await Until(() => vm.HasInfo, 30)}");
+            File.WriteAllText(Path.Combine(chrome, "Local State"), "{\"os_crypt\":{\"app_bound_encrypted_key\":\"QVBQQg==\"}}");
+            await Fresh("chrome"); Note("6 chrome, locked to itself | " + Say()); await Task.Delay(500); Snap("chrome");
+            before = Calls(); for (int i = 0; i < 12; i++) { File.AppendAllText(db, "."); await Task.Delay(1000); } Note($"6 tries in 12 s of a busy Chrome: {Calls() - before}");
+            File.WriteAllText(Path.Combine(chrome, "Local State"), "{}");
+            using (var hold = new FileStream(db, FileMode.Open, FileAccess.ReadWrite, FileShare.None)) { await Fresh("chrome"); Note("7 an older one, open | " + Say()); await Task.Delay(9000); File.WriteAllText(good, ""); }
+            Note($"7 closing it reads it by itself: {await Until(() => vm.HasInfo, 30)}");
+            vm.Clear(); vm.SetSignIn("firefox"); File.Delete(good); await Task.Delay(300); vm.FromBrowser(link); await Until(() => vm.HasError, 60); before = Calls(); Note("8 sent by the browser | " + Say());
+            File.WriteAllText(good, ""); File.AppendAllText(ff, "again"); await Task.Delay(12000); Note($"8 left alone when the sign-in changes: {Calls() == before && !vm.HasInfo}");
+            vm.Retry(); Note($"8 Try again reads it signed in: {await Until(() => vm.HasInfo, 30)}");
+            // A row queued unread, beside another, that then wants a sign-in.
+            vm.Clear(); File.Delete(good); await Task.Delay(300); vm.LinkText = link + " " + link + "&t=1"; await Until(() => vm.HasInfo, 20); vm.Pick(vm.Choices[^1]); vm.Download();
+            await Until(() => vm.Items.Count == 2 && vm.Items.All(i => i.State == ItemState.Failed), 90); Note("9 rows | " + string.Join(" , ", vm.Items.Select(i => i.State + " " + i.SignInFailed + i.Meta)));
+            File.WriteAllText(good, ""); File.AppendAllText(ff, "more"); Note($"9 they go again by themselves: {await Until(() => vm.Items.All(i => i.State == ItemState.Done), 90)}");
+            window.Close(); return;
+        }
         if (act0 == "glide")
         {
             // How smoothly the window moves from a pasted link to "Reading the link", and from there to the card: the

@@ -50,6 +50,8 @@ public sealed class MainViewModel : Observable
         typing.Tick += (_, _) => { typing.Stop(); ReadLink(); };
         forgetter = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromSeconds(1) };
         forgetter.Tick += (_, _) => Forget();
+        signInTimer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromSeconds(3) };
+        signInTimer.Tick += (_, _) => SignInTick();
         foreach (var s in saved.Items)
         {
             if (Items.Count >= FirstShown) { older.Add(s); continue; }
@@ -76,6 +78,7 @@ public sealed class MainViewModel : Observable
         {
             if (!Set(ref linkText, value ?? "")) return;
             Raise(nameof(HasText));
+            needsSignIn = false; CanSignIn = CanRetry = false;
             fromBrowser = null;   // whatever is typed or pasted is the user's own (FromBrowser marks its link after this)
             readAgain = null;   // new text, new read: it may have its own one more try
             // New text in the box: the link that was cleared before it is no longer something to bring back.
@@ -265,11 +268,64 @@ public sealed class MainViewModel : Observable
     {
         typing.Stop(); Drop();
         if (linkText.Length > 0) { linkText = ""; Raise(nameof(LinkText)); Raise(nameof(HasText)); }
-        IsReading = HasError = CanGet = false;
+        IsReading = HasError = CanGet = CanRetry = CanSignIn = needsSignIn = false;
         HasLink = false;
     }
 
-    private async void ReadLink()
+    // ---- trying again ---------------------------------------------------------------------------------------------
+
+    private bool canRetry, canSignIn;
+    /// <summary>The link could not be read: "Try again" is offered beside the reason.</summary>
+    public bool CanRetry { get => canRetry; private set => Set(ref canRetry, value); }
+    /// <summary>It is for want of a sign-in: "Change sign-in" is offered too.</summary>
+    public bool CanSignIn { get => canSignIn; private set => Set(ref canSignIn, value); }
+    /// <summary>"Try again": the link in the box is read once more. Pressed by hand, it may be read signed in even if the browser sent it.</summary>
+    public void Retry()
+    {
+        if (Links(linkText).Length == 0 || reading is not null) return;
+        fromBrowser = null; readAgain = null; waits = 0;
+        CanRetry = CanSignIn = CanGet = HasError = false; IsReading = Links(linkText).Length == 1;
+        ReadLink();
+    }
+
+    private bool needsSignIn;
+    private string lastStamp = "";
+    private long lastTry;
+    private int waits;
+    private readonly DispatcherTimer signInTimer;
+    /// <summary>While something waits on a sign-in: every few seconds its source's dates are looked at, nothing more.</summary>
+    private async void SignInTick()
+    {
+        if (closing || !(needsSignIn || Items.Any(i => i.SignInFailed && !i.Gone))) { signInTimer.Stop(); return; }
+        if (stamping) return;
+        stamping = true;
+        string now;
+        try { now = await Task.Run(SignInSource.Stamp); } finally { stamping = false; }
+        // A browser in use writes to its files all the time, so each try that changes nothing doubles the wait for the
+        // next (8 seconds, up to 4 minutes). Coming back to the window starts over.
+        if (closing || now.Length == 0 || now == lastStamp || Environment.TickCount64 - lastTry < 8000L << Math.Min(waits, 5)) return;
+        SignInChanged(now);
+    }
+    private bool stamping;
+    /// <summary>The window came to the front, perhaps from signing in somewhere: what waits on it is looked at now.</summary>
+    public void Returned() { if (!signInTimer.IsEnabled) return; waits = 0; SignInTick(); }
+    private void WaitForSignIn()
+    {
+        if (Demo.On || closing) return;
+        if (!signInTimer.IsEnabled) { lastStamp = SignInSource.Stamp(); lastTry = Environment.TickCount64; waits = 0; }
+        signInTimer.Start();
+    }
+    /// <summary>The sign-in changed: the link that waits on one is read again, quietly, and the rows that failed for want of one go again.</summary>
+    private void SignInChanged(string stamp)
+    {
+        lastStamp = stamp; lastTry = Environment.TickCount64; waits++;
+        foreach (var item in Items.Where(i => i.SignInFailed && !i.Gone && i.State == ItemState.Failed).ToArray()) { item.SignInFailed = false; item.Error = null; item.Req.Retried = false; item.State = ItemState.Queued; }
+        Pump(); SaveSoon();
+        if (needsSignIn && reading is null) ReadLink(quiet: true);
+    }
+
+    /// <param name="quiet">A try of the app's own: the reason stays up until there is something better to show.</param>
+    private async void ReadLink(bool quiet = false)
     {
         if (Demo.On) return;   // pictures of the app never touch the web
         typing.Stop();   // whoever asked, there is one read per text, not one from the timer and one beside it
@@ -287,7 +343,8 @@ public sealed class MainViewModel : Observable
         reading?.Cancel();
         // "reading" names the one read that may show itself. Any newer text, or a newer read, takes the name away.
         var cts = reading = new CancellationTokenSource();
-        IsReading = true;
+        needsSignIn = false;
+        if (!quiet) { IsReading = true; CanRetry = CanSignIn = false; }
         VideoInfo? read = null; Bitmap? picture = null;
         try
         {
@@ -295,7 +352,7 @@ public sealed class MainViewModel : Observable
             // The sign-in is used only when a site asks for one, never by default: everything else is read signed out.
             catch (EngineException e) when (Engine.SignIn.Length > 0 && Engine.WantsSignIn(e.Raw) && reading == cts && links[0] == fromBrowser)
             {
-                throw new EngineException("This link came from the browser, so it was read without your sign-in. Paste it here to read it signed in.", e.Raw);
+                throw new EngineException("This link came from the browser, so it was read without your sign-in. Try again reads it signed in.", e.Raw);
             }
             catch (EngineException e) when (Engine.SignIn.Length > 0 && Engine.WantsSignIn(e.Raw) && reading == cts)
             {
@@ -329,7 +386,14 @@ public sealed class MainViewModel : Observable
         catch (EngineException e)
         {
             if (reading == cts && await ReadAgainNewer(e, cts)) return;
-            if (reading == cts) Fail(e.Message);
+            if (reading == cts)
+            {
+                Fail(e.Message);
+                // A link the browser sent waits for a press; the user's own is read again when the sign-in changes.
+                CanSignIn = Engine.WantsSignIn(e.Raw) || Engine.CookieTrouble(e.Raw);
+                needsSignIn = CanSignIn && links[0] != fromBrowser;
+                if (needsSignIn) WaitForSignIn();
+            }
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
         {
@@ -379,7 +443,7 @@ public sealed class MainViewModel : Observable
         return true;
     }
 
-    private void Fail(string message, bool canGet = false) { IsReading = false; Error = message; CanGet = canGet; HasError = true; }
+    private void Fail(string message, bool canGet = false) { IsReading = false; Error = message; CanGet = canGet; CanRetry = !canGet; CanSignIn = false; HasError = true; }
 
     /// <summary>Fetches whichever part of the engine is missing, then reads the link that was waiting.</summary>
     public async Task GetEngine()
@@ -458,7 +522,7 @@ public sealed class MainViewModel : Observable
             ?? Choices[0];
         pick.IsOn = true;
         Raise(nameof(TypeText)); Raise(nameof(ShowQuality)); Raise(nameof(CardDir)); Sizes();
-        IsReading = false; HasError = false; HasInfo = true; HasLink = true;
+        IsReading = false; HasError = CanRetry = CanSignIn = false; HasInfo = true; HasLink = true;
     }
 
     // ---- picking videos of a playlist ---------------------------------------------------------------------------
@@ -746,7 +810,7 @@ public sealed class MainViewModel : Observable
     private async Task Run(DownloadItem item)
     {
         working.Add(item);
-        item.StopFor = null; item.ResetProgress(); item.WaitNote = null;
+        item.StopFor = null; item.ResetProgress(); item.WaitNote = null; item.SignInFailed = false;
         item.State = ItemState.Running;
         // A part the engine fetches through ffmpeg reports only through ffmpeg's own lines.
         bool part = item.Req.IsPart && !item.Req.Whole;
@@ -919,6 +983,7 @@ public sealed class MainViewModel : Observable
         }
         else Fail(item, error);
         if (closing) return;
+        if (item.SignInFailed && item.State == ItemState.Failed) WaitForSignIn();
         Pump(); SaveSoon();
         Report();
         if (working.Count == 0) FreshenDaily();   // a newer engine that was waiting for a quiet moment has one now
@@ -933,6 +998,7 @@ public sealed class MainViewModel : Observable
         item.Error = error is null ? Engine.Plain(null)
             : error.StartsWith("ERROR", StringComparison.Ordinal) ? Engine.Plain(error)
             : error.StartsWith("yt-dlp: error:", StringComparison.Ordinal) ? "The download engine is too old for this. Update it in Settings." : error;
+        item.SignInFailed = Engine.WantsSignIn(error) || Engine.CookieTrouble(error);
         item.State = ItemState.Failed;
     }
 
@@ -1553,6 +1619,9 @@ public sealed class MainViewModel : Observable
     {
         Engine.SignIn = saved.SignIn = source;
         Raise(nameof(SignInText)); SaveSoon();
+        // Whatever was waiting for a sign-in has a new one to try.
+        if (source.Length > 0 && (needsSignIn || Items.Any(i => i.SignInFailed && !i.Gone))) { waits = 0; SignInChanged(SignInSource.Stamp()); }
+        else if (source.Length == 0) needsSignIn = needsSignIn && reading is null;
     }
 
     // ---- already grabbed ------------------------------------------------------------------------------------------
@@ -1839,7 +1908,7 @@ public sealed class MainViewModel : Observable
     /// </summary>
     public void Close()
     {
-        followTimer.Stop(); looking?.Cancel();
+        followTimer.Stop(); signInTimer.Stop(); looking?.Cancel();
         // Nothing can be taken back once the app is closed: every removal becomes final first, so its cleanup is in what is saved.
         foreach (var entry in undo.ToArray()) Forget(entry);
         closing = true;

@@ -113,6 +113,75 @@ public static class Kinds
     }
 }
 
+/// <summary>
+/// Where the sign-in comes from, seen from outside: when its files last changed, whether the browser holds them, and
+/// whether it locks them to itself. Nothing in them is read: only their dates and sizes, and whether a key is named.
+/// </summary>
+public static class SignInSource
+{
+    // A check points these at folders of its own, so the real browsers are not touched.
+    private static string Root(Environment.SpecialFolder folder) => Environment.GetEnvironmentVariable("GRAB_PROFILES") is { Length: > 0 } standIn ? standIn : Environment.GetFolderPath(folder);
+    private static string? Chromium => Engine.SignIn switch { "chrome" => @"Google\Chrome", "edge" => @"Microsoft\Edge", "brave" => @"BraveSoftware\Brave-Browser", _ => null } is { } name
+        ? Path.Combine(Root(Environment.SpecialFolder.LocalApplicationData), name, "User Data") : null;
+
+    private static IEnumerable<string> Files()
+    {
+        if (Engine.SignIn.StartsWith("file:", StringComparison.Ordinal)) return [Engine.SignIn[5..]];
+        if (Engine.SignIn == "firefox")
+        {
+            string[] homes = [Path.Combine(Root(Environment.SpecialFolder.ApplicationData), "Mozilla", "Firefox", "Profiles"), .. Store()];
+            return homes.Where(Directory.Exists).SelectMany(Directory.EnumerateDirectories).SelectMany(p => new[] { Path.Combine(p, "cookies.sqlite"), Path.Combine(p, "cookies.sqlite-wal") });
+        }
+        if (Chromium is not { } data || !Directory.Exists(data)) return [];
+        return Directory.EnumerateDirectories(data).Select(p => Path.Combine(p, "Network", "Cookies"));
+
+        // Firefox from the Microsoft Store keeps its profiles in a folder of its own.
+        static IEnumerable<string> Store()
+        {
+            string packages = Path.Combine(Root(Environment.SpecialFolder.LocalApplicationData), "Packages");
+            return Directory.Exists(packages) ? Directory.EnumerateDirectories(packages, "Mozilla.Firefox_*").Select(p => Path.Combine(p, "LocalCache", "Roaming", "Mozilla", "Firefox", "Profiles")) : [];
+        }
+    }
+
+    private static bool Locked(string file)
+    {
+        try { using var f = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete); return false; }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return true; }
+    }
+
+    /// <summary>The browser is open and keeps its sign-in file to itself.</summary>
+    public static bool Held { get { try { return Chromium is not null && Files().Any(f => File.Exists(f) && Locked(f)); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return false; } } }
+
+    /// <summary>Chrome and its kin encrypt their sign-ins so that only they can read them (since Chrome 127): no other program can, whether the browser is open or not.</summary>
+    public static bool LockedAway
+    {
+        get
+        {
+            if (Chromium is not { } data) return false;
+            try
+            {
+                using var state = new FileStream(Path.Combine(data, "Local State"), FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                using var doc = JsonDocument.Parse(state);
+                return doc.RootElement.ValueKind == JsonValueKind.Object && doc.RootElement.TryGetProperty("os_crypt", out var crypt) && crypt.ValueKind == JsonValueKind.Object
+                    && crypt.TryGetProperty("app_bound_encrypted_key", out var key) && key.ValueKind == JsonValueKind.String && key.GetString() is { Length: > 0 };
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException) { return false; }
+        }
+    }
+
+    /// <summary>Changes when the sign-in may have: another source, newer files, or a browser that let go of them. "" when there is nothing worth waiting for.</summary>
+    public static string Stamp()
+    {
+        if (Engine.SignIn.Length == 0 || LockedAway) return "";
+        try
+        {
+            return Engine.SignIn + string.Concat(Files().Select(f => new FileInfo(f)).Where(f => f.Exists)
+                .Select(f => $"|{f.LastWriteTimeUtc.Ticks}:{f.Length}:{(Chromium is not null && Locked(f.FullName) ? "held" : "")}"));
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException) { return ""; }
+    }
+}
+
 /// <summary>The cut made here failed: ffmpeg's trouble, not the engine's, so no newer yt-dlp is fetched for it.</summary>
 public sealed class CutException(string message) : Exception(message);
 
@@ -755,8 +824,13 @@ public static class Engine
         if (string.IsNullOrWhiteSpace(error)) return "Something went wrong and the engine did not say what.";
         bool Has(string s) => error.Contains(s, StringComparison.OrdinalIgnoreCase);
         if (Has("Unsupported URL") || Has("is not a valid URL")) return "This site or link is not supported.";
-        if (SignIn.Length > 0 && CookieTrouble(error)) return $"Could not read the sign-in from {SignInName}. Close that browser fully and try again, or pick Firefox or a cookies file in Settings.";
-        if (WantsSignIn(error)) return SignIn.Length == 0 ? "This one needs a sign-in. Choose where yours is in Settings, under Sign in with." : $"The site still wants a sign-in. Check that you are signed in there in {SignInName}.";
+        if (SignIn.Length > 0 && CookieTrouble(error)) return SignInSource.LockedAway
+            ? $"{SignInName} does not let other programs read its sign-ins, open or closed. Sign in on the site in Firefox and choose Firefox here, or choose a cookies file."
+            : SignInSource.Held ? $"{SignInName} is open and holds its sign-ins. Close it fully: this tries again by itself." : $"Could not read the sign-in from {SignInName}.";
+        if (WantsSignIn(error)) return SignIn.Length == 0 ? "This one needs a sign-in. Choose where yours is."
+            : SignInSource.LockedAway ? $"The site wants a sign-in, and {SignInName} does not let other programs read its own. Sign in on the site in Firefox and choose Firefox here, or choose a cookies file."
+            : SignIn.StartsWith("file:", StringComparison.Ordinal) ? "The site still wants a sign-in. Save a fresh cookies file over the old one: this tries again by itself."
+            : $"The site still wants a sign-in. Sign in there in {SignInName}: this tries again by itself.";
         if (Has("Private video")) return "This video is private.";
         if (Has("Video unavailable") || Has("has been removed") || Has("not available")) return "This video is not available.";
         if (Has("HTTP Error 404") || Has("HTTP Error 410")) return "Nothing was found at that link.";

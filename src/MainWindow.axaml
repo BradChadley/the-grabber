@@ -186,9 +186,23 @@
         </l:Reveal>
 
         <l:Reveal IsOpen="{Binding HasError}">
-          <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,16,0,0" Spacing="6">
-            <TextBlock Classes="bad" Text="{Binding Error}" TextWrapping="Wrap" MaxWidth="560" VerticalAlignment="Center" TextAlignment="Center" />
-            <Button Classes="link main" Content="Get it" Click="GetEngineClick" IsVisible="{Binding CanGet}" />
+          <StackPanel HorizontalAlignment="Center" Margin="0,16,0,0" Spacing="4">
+            <TextBlock Classes="bad" Text="{Binding Error}" TextWrapping="Wrap" MaxWidth="560" HorizontalAlignment="Center" TextAlignment="Center" />
+            <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Spacing="10">
+              <Button Classes="link main" Content="Get it" Click="GetEngineClick" IsVisible="{Binding CanGet}" />
+              <Button Name="RetryButton" Classes="link main" Click="RetryClick" IsVisible="{Binding CanRetry}" AutomationProperties.Name="Try again" ToolTip.Tip="Read the link again">
+                <StackPanel Orientation="Horizontal" Spacing="7">
+                  <Path Data="M11.9,8.2 A5,5 0 1 1 10.6,3.4 M11.4,0.9 L11.4,4 L8.3,4" Stroke="{StaticResource Loud}" StrokeThickness="1.5" StrokeLineCap="Round" StrokeJoin="Round" Width="14" Height="14" VerticalAlignment="Center" />
+                  <TextBlock Text="Try again" VerticalAlignment="Center" />
+                </StackPanel>
+              </Button>
+              <Button Classes="link" Click="SignInClick" IsVisible="{Binding CanSignIn}" AutomationProperties.Name="Change sign-in" ToolTip.Tip="Choose where your sign-in comes from; the link is then read again by itself">
+                <StackPanel Orientation="Horizontal" Spacing="7">
+                  <Path Classes="sym" Data="M8,7.6 A2.9,2.9 0 1 0 8,1.8 A2.9,2.9 0 1 0 8,7.6 Z M2.4,14.4 C2.4,11.4 4.9,9.9 8,9.9 C11.1,9.9 13.6,11.4 13.6,14.4" />
+                  <TextBlock Text="Change sign-in" VerticalAlignment="Center" />
+                </StackPanel>
+              </Button>
+            </StackPanel>
           </StackPanel>
         </l:Reveal>
 
