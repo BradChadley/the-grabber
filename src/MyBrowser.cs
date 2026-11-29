@@ -88,7 +88,9 @@ public static partial class MyBrowser
     /// The extension's folder, the bridge, and the browsers' note of where the bridge is (for this Windows user only).
     /// Written anew only where something is different. Throws when it cannot be.
     /// </summary>
-    public static void Install()
+    public static void Install() { lock (installing) Put(); }
+    private static readonly object installing = new();
+    private static void Put()
     {
         string exe = Environment.ProcessPath ?? throw new IOException();
         if (Linked(Engine.DataDir) || Linked(Dir) || Linked(Extension)) throw new IOException("The folder is a link to somewhere else.");
@@ -156,9 +158,11 @@ public static partial class MyBrowser
     private sealed class Link
     {
         public required NamedPipeServerStream Stream;
-        public string Browser = "", Profile = "";
+        public string Browser = "", Profile = "", Version = "";
         /// <summary>The browser's own process, which started the bridge.</summary>
         public int From;
+        /// <summary>When it was put in, or its icon pressed: then the user means this profile.</summary>
+        public long WantedAt;
         public HashSet<string> Sites = [];
         public readonly SemaphoreSlim Writing = new(1);
         public readonly Dictionary<int, TaskCompletionSource<JsonElement>> Asked = [];
@@ -173,13 +177,19 @@ public static partial class MyBrowser
     /// While the steps are in view, a profile the extension was just put in (or loaded again by hand) is the one from then
     /// on. One that merely happens to be open is not: it may be another account.
     /// </summary>
-    public static void Adopt(string source) { lock (links) adopting = source; }
+    public static void Adopt(string source) { lock (links) { adopting = source; since = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(); } }
+    /// <summary>The profile the steps asked for has been taken.</summary>
+    public static bool Adopted(string source) { lock (links) return adopting != source; }
+    /// <summary>When the steps came into view: only what is done from then on says which profile is meant.</summary>
+    private static long since;
     private static int asked;
     private static bool listening;
 
     /// <summary>A browser connected, or what it may see changed. Raised off the window's thread, as are the others.</summary>
     public static event Action<string>? Connected;
     public static event Action<string>? Gone;
+    /// <summary>It still is an older version after it was told to load itself anew.</summary>
+    public static event Action<string>? Old;
     /// <summary>The site's cookies changed in a browser that was asked to watch it.</summary>
     public static event Action<string, string>? Changed;
     /// <summary>The tab that asks about a site was closed without a yes.</summary>
@@ -234,7 +244,7 @@ public static partial class MyBrowser
                 using var doc = JsonDocument.Parse(bytes);
                 var m = doc.RootElement.Clone();
                 if (m.ValueKind != JsonValueKind.Object) continue;
-                if (m.TryGetProperty("hello", out var version))
+                if (m.TryGetProperty("hello", out _))
                 {
                     string browser = Word(m, "browser");
                     string profile = Word(m, "profile");
@@ -243,39 +253,61 @@ public static partial class MyBrowser
                     HashSet<string> sites = [];
                     if (m.TryGetProperty("origins", out var list) && list.ValueKind == JsonValueKind.Array)
                         foreach (var o in list.EnumerateArray()) if (o.ValueKind == JsonValueKind.String && SiteOfPattern(o.GetString()!) is { } s) sites.Add(Bare(s));
-                    string source = Source(browser); bool used, replaced = false;
+                    string source = Source(browser); bool used, first, replaced = false, taken = false;
                     lock (links)
                     {
-                        link.Browser = browser; link.Profile = profile; link.Sites = sites;
-                        if (!Paired.ContainsKey(source) || adopting == source && m.TryGetProperty("fresh", out var f) && f.ValueKind == JsonValueKind.True) { Paired[source] = profile; adopting = ""; }
-                        used = Paired[source] == profile;
+                        link.Browser = browser; link.Profile = profile; link.Version = Word(m, "hello"); link.Sites = sites;
+                        link.WantedAt = m.TryGetProperty("wanted", out var when) && when.ValueKind == JsonValueKind.Number && when.TryGetInt64(out long ms) ? ms : 0;
+                        if (adopting == source && link.WantedAt >= since && DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - link.WantedAt < 600000 && link.Version == Version) { adopting = ""; Paired[source] = profile; link.WantedAt = 0; taken = true; }
+                        used = Paired.GetValueOrDefault(source) == profile && link.Version == Version;
+                        first = used && !links.Contains(link);
                         // (Another one of it there, from before its extension was loaded anew, is the older.)
                         foreach (var other in links.Where(l => l != link && Source(l.Browser) == source).ToArray()) if (used) { links.Remove(other); if (other.Profile != profile) strangers.Add(other); replaced = true; }
                         links.Remove(link); strangers.Remove(link);
                         (used ? links : strangers).Add(link);
                     }
+                    if (first) Fresh(source);
+                    if (taken) await SendAsync(link, Message("taken"));
                     if (replaced) Gone?.Invoke(source);
                     // An older one loads itself anew from its folder, where the newer one was just put; once, whatever comes of it.
-                    if (version.ValueKind == JsonValueKind.String && version.GetString() != Version && renewed.Add(browser + profile)) { await SendAsync(link, Message("reload")); continue; }
+                    if (link.Version != Version) { if (renewed.Add(browser + profile)) await SendAsync(link, Message("reload")); else Old?.Invoke(source); continue; }
                     if (used) Connected?.Invoke(source);
                 }
-                else if (m.TryGetProperty("id", out var id) && id.TryGetInt32(out int n)) { TaskCompletionSource<JsonElement>? who; lock (link.Asked) link.Asked.Remove(n, out who); who?.TrySetResult(m); }
+                else if (m.TryGetProperty("id", out var id) && id.TryGetInt32(out int n)) 
+                {
+                    TaskCompletionSource<JsonElement>? who; lock (link.Asked) link.Asked.Remove(n, out who);
+                    if (who is null) continue;
+                    // Kept here and now, in the order things are said, so a change told of next is never overtaken by this.
+                    if (Used(link) && who.Task.AsyncState is string s && m.TryGetProperty("cookies", out var said) && said.ValueKind == JsonValueKind.Array) lock (jars) jars[Source(link.Browser) + "|" + s] = (Write(said, s), Environment.TickCount64);
+                    who.TrySetResult(m);
+                }
                 else if (Used(link) && Word(m, "changed") is { Length: > 0 } site) Changed?.Invoke(Source(link.Browser), site);
                 // What was handed over is no longer how it is there.
-                else if (Used(link) && Word(m, "moved") is { Length: > 0 } old) Stale(Source(link.Browser), old);
+                else if (Used(link) && Word(m, "moved") is { Length: > 0 } old) lock (jars) { string k = Source(link.Browser) + "|" + old; if (jars.TryGetValue(k, out var j)) jars[k] = (j.Text, long.MinValue / 2); }   // good for the run it was asked for, and no other
                 else if (Used(link) && Word(m, "refused") is { Length: > 0 } no) Refused?.Invoke(Source(link.Browser), no);
             }
         }
         catch (Exception) { }   // whatever it says or does, a bridge can only end its own connection
-        bool was; lock (links) { if (links.Contains(link)) last[Source(link.Browser)] = link.From; was = links.Remove(link); strangers.Remove(link); }
+        bool was; lock (links) { if (links.Contains(link)) { string s = Source(link.Browser); int pid = link.From; why[s] = Task.Run(() => Closing(s, pid)); } was = links.Remove(link); strangers.Remove(link); }
         lock (link.Asked) { foreach (var t in link.Asked.Values) t.TrySetCanceled(); link.Asked.Clear(); }
         await link.Stream.DisposeAsync();
         if (!was) return;
         Gone?.Invoke(Source(link.Browser));
     }
-    /// <summary>The process of the browser that let go last. While it lives, it was not the browser that closed but the extension that went.</summary>
-    private static readonly Dictionary<string, int> last = [];
-    private static bool OnlyClosed(string source) { int pid; lock (links) if (!last.TryGetValue(source, out pid)) return false; return pid != 0 && PathOf(pid) is null; }
+    /// <summary>
+    /// Why a browser let go: it closed (then what it just said still holds), or the extension was switched off or taken out
+    /// while the browser stayed (then nothing of it is used any more). Known within a few seconds of it.
+    /// </summary>
+    private static readonly Dictionary<string, Task<bool>> why = [];
+    private static void Fresh(string source) { lock (links) why.Remove(source); Forget(source); }
+    private static void Forget(string source) { lock (jars) foreach (string k in jars.Keys.Where(k => k.StartsWith(source + "|", StringComparison.Ordinal)).ToArray()) jars.Remove(k); }
+    private static async Task<bool> Closing(string source, int pid)
+    {
+        for (int go = 0; go < 15; go++) { if (pid == 0) break; if (PathOf(pid) is null) return true; await Task.Delay(100); }
+        if (!Open(source)) Forget(source);
+        return false;
+    }
+    private static async Task<bool> OnlyClosed(string source) { Task<bool>? t; lock (links) why.TryGetValue(source, out t); return t is not null && await t; }
     private static bool Used(Link link) { lock (links) return links.Contains(link); }
     private static readonly HashSet<string> renewed = [];
     private static string Word(JsonElement m, string name) => m.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() ?? "" : "";
@@ -341,7 +373,7 @@ public static partial class MyBrowser
         if (!Open(source))
         {
             // Only what the user is doing right now: a look at the link, and the download after it.
-            if (!left.Value && OnlyClosed(source)) lock (jars) if (jars.TryGetValue(source + "|" + site, out var j) && Environment.TickCount64 - j.At < 2 * 60000) return;
+            if (!left.Value && await OnlyClosed(source)) lock (jars) if (jars.TryGetValue(source + "|" + site, out var j) && Environment.TickCount64 - j.At < 2 * 60000) return;
             if (left.Value) throw new SignInTrouble(SignInTrouble.Closed(source));
             if (!(woke = await WakeAsync(source, ct))) throw new SignInTrouble(SignInTrouble.NoAnswer(source));
         }
@@ -350,8 +382,6 @@ public static partial class MyBrowser
             if (Of(source).FirstOrDefault() is not { } link || await AskAsync(link, site, ct) is not { } answer) throw new SignInTrouble(SignInTrouble.NoAnswer(source));
             // The browser will not let it (any more): there is no sign-in to use.
             if (!answer.TryGetProperty("cookies", out var list) || list.ValueKind != JsonValueKind.Array) { Stale(source, site); return; }
-            string jar = Write(list, site);
-            lock (jars) jars[source + "|" + site] = (jar, Environment.TickCount64);
         }
         finally { if (woke) await DoneAsync(source); }
     }
@@ -359,7 +389,7 @@ public static partial class MyBrowser
     private static async Task<JsonElement?> AskAsync(Link link, string site, CancellationToken ct)
     {
         int id = Interlocked.Increment(ref asked);
-        var answer = new TaskCompletionSource<JsonElement>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var answer = new TaskCompletionSource<JsonElement>(site, TaskCreationOptions.RunContinuationsAsynchronously);
         lock (link.Asked) link.Asked[id] = answer;
         try { await SendAsync(link, Message("cookies", id, site)).WaitAsync(TimeSpan.FromSeconds(5), ct); return await answer.Task.WaitAsync(TimeSpan.FromSeconds(8), ct); }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
@@ -406,8 +436,12 @@ public static partial class MyBrowser
             string domain = Word(c, "domain"), path = Word(c, "path"), name = Word(c, "name"), value = Word(c, "value");
             if (domain.Length == 0 || !Covers(site, domain) || (domain + path + name + value).Any(char.IsControl)) continue;
             long until = !Yes("session") && c.TryGetProperty("expirationDate", out var x) && x.TryGetDouble(out double at) && at is > 0 and < 1e12 ? (long)at : 0;
-            text.Append(Yes("httpOnly") ? "#HttpOnly_" : "").Append(domain).Append('\t').Append(domain.StartsWith('.') ? "TRUE" : "FALSE").Append('\t').Append(path.Length > 0 ? path : "/").Append('\t')
-                .Append(Yes("secure") ? "TRUE" : "FALSE").Append('\t').Append(until.ToString(CultureInfo.InvariantCulture)).Append('\t').Append(name).Append('\t').Append(value).Append('\n');
+            // Of a site known by name, as the browser has it. Of any other, a cookie for a whole domain is written for the
+            // allowed host alone, so it never goes along to another one under that domain.
+            string[] to = Sites.Contains(site) || !domain.StartsWith('.') ? [domain] : domain == "." + site && !Plain(site) ? [site, "www." + site] : [domain[1..]];
+            foreach (string host in to)
+                text.Append(Yes("httpOnly") ? "#HttpOnly_" : "").Append(host).Append('\t').Append(host.StartsWith('.') ? "TRUE" : "FALSE").Append('\t').Append(path.Length > 0 ? path : "/").Append('\t')
+                    .Append(Yes("secure") ? "TRUE" : "FALSE").Append('\t').Append(until.ToString(CultureInfo.InvariantCulture)).Append('\t').Append(name).Append('\t').Append(value).Append('\n');
         }
         return text.ToString();
     }

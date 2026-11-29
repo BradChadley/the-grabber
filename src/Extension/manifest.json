@@ -10,5 +10,6 @@
   "host_permissions": [@HOSTS@],
   "optional_host_permissions": ["*://*/*"],
   "background": { "service_worker": "bridge.js" },
+  "action": { "default_title": "Connect this profile to The Grabber" },
   "incognito": "not_allowed"
 }

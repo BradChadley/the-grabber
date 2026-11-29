@@ -1,7 +1,7 @@
 // The Grabber's extension. It keeps one line open to The Grabber on this PC, and does what it is asked there: hand over
 // the cookies of one site the user lets it see, or open a tab. It looks at nothing by itself and sends nothing anywhere else.
 const HOST = '@HOST@', VERSION = '@VERSION@';
-let port = null, askTab = null, asking = null, visitTab = null, watching = null, soon = null, fresh = false;
+let port = null, askTab = null, asking = null, visitTab = null, watching = null, soon = null;
 const given = new Map();   // sites handed over, until their cookies change
 const wakeTabs = new Set();
 
@@ -18,7 +18,8 @@ const profile = () => who ??= chrome.storage.local.get('profile').then(async ({ 
 async function hello() {
   const mine = await profile();
   const { origins = [] } = await chrome.permissions.getAll();
-  send({ hello: VERSION, browser, profile: mine, origins, fresh });
+  await wish();
+  send({ hello: VERSION, browser, profile: mine, origins, wanted });
 }
 function connect() {
   if (port) return;
@@ -32,8 +33,13 @@ function connect() {
 function again() { chrome.alarms.create('again', { delayInMinutes: 1, periodInMinutes: 5 }); }
 chrome.alarms.onAlarm.addListener(() => { if (port) chrome.alarms.clear('again'); else connect(); });
 chrome.runtime.onStartup.addListener(connect);
-// Put in, or loaded again, by hand: in the profile the user is in.
-chrome.runtime.onInstalled.addListener(() => { fresh = true; if (port) hello(); else connect(); });
+// Put in just now, or its icon pressed, in the profile the user is in: this is the one The Grabber is to use, if it is
+// being set up. Said with every hello for ten minutes, or until The Grabber has taken it.
+let wanted = 0;
+const wish = async () => wanted ||= (await chrome.storage.local.get('wanted')).wanted ?? 0;
+async function want() { await chrome.storage.local.set({ wanted: wanted = Date.now() }); connect(); await hello(); }
+chrome.runtime.onInstalled.addListener(({ reason }) => { if (reason === 'install') want(); else connect(); });
+chrome.action.onClicked.addListener(want);
 chrome.permissions.onAdded.addListener(() => { connect(); hello(); });
 chrome.permissions.onRemoved.addListener(() => { connect(); hello(); });
 
@@ -63,6 +69,7 @@ async function heard(m) {
     case 'quiet': { watching = visitTab = asking = null; const t = askTab; askTab = null; await close(t); return; }
     case 'forget': { try { await chrome.permissions.remove({ origins: m.patterns }); } catch { } return; }
     case 'done': { for (const t of wakeTabs) await close(t); wakeTabs.clear(); return; }
+    case 'taken': { wanted = 1; await chrome.storage.local.set({ wanted }); await hello(); return; }
     case 'reload': { chrome.runtime.reload(); return; }
   }
 }

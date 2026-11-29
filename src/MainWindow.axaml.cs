@@ -247,7 +247,7 @@ public partial class MainWindow : Window
             var entry = new MenuItem { Header = text };
             entry.Click += async (_, _) =>
             {
-                if (value != "file:") { vm.SetSignIn(value); return; }
+                if (value != "file:") { vm.SetSignIn(value, here: !settingsOpen); return; }
                 var picked = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions { Title = "Choose a cookies file (Netscape format)", AllowMultiple = false, FileTypeFilter = [new FilePickerFileType("Cookies file") { Patterns = ["*.txt"] }] });
                 if (picked.FirstOrDefault()?.TryGetLocalPath() is { Length: > 0 } path) vm.SetSignIn("file:" + path);
             };
@@ -636,7 +636,7 @@ internal static class Demo
         }
         vm.SetSignIn("");
         await Read(page); Note("1 a site wants a sign-in | " + Say()); Snap("wants");
-        if (my == "my-chrome") vm.OpenSignIn(); else vm.SetSignIn(my); await Until(() => vm.SettingUp, 10); await Task.Delay(900); Snap("setup");
+        if (my == "my-chrome") vm.OpenSignIn(); else vm.SetSignIn(my, here: true); await Until(() => vm.SettingUp, 10); await Task.Delay(900); Snap("setup");
         Note("2 pressed | " + Say() + $" | in the folder: {string.Join(", ", Directory.GetFiles(MyBrowser.Extension).Select(Path.GetFileName))}");
         Note("2 the hand: " + await Hand("install " + page));
         Note($"3 connected: {await Until(() => vm.SetupDone, 30)}"); await Task.Delay(500); Snap("done");
@@ -669,7 +669,14 @@ internal static class Demo
         await Alone(); Note($"15 the app by itself leaves it closed: {err} | browsers: " + await Hand("count"));
         Note("16 the hand: " + await Hand("start")); Note($"16 opened by hand, connected: {await Until(() => MyBrowser.Open(my), 15)}");
         vm.Pick(vm.Choices[^1]); vm.Download(); await Until(() => vm.Items[0].State is ItemState.Done or ItemState.Failed, 60); Note("17 made-up cookies: " + MyBrowser.Jar(my, "127.0.0.1")?.Replace((char)10, ';')); Note($"17 one more download: {vm.Items[0].State} {vm.Items[0].Error} | memory: " + await Hand("memory"));
-        File.WriteAllText(Path.Combine(MyBrowser.Extension, "old.txt"), ""); Note("18 cookies files left: " + Directory.GetFiles(Engine.CacheDir, "cookies-*").Length);
+        Note("19 closed, and its helper gone: " + await Hand("cut")); await Until(() => !MyBrowser.Open(my), 10); MyBrowser.Stale(my, "127.0.0.1");
+        await Read(page + "&9"); Note("19 | " + Say());
+        vm.OpenSignIn(); await Until(() => vm.HasError && !vm.Signing && !vm.IsReading, 40); Note("19 pressed, it does not answer | " + Say());
+        vm.OpenSignIn(); await Until(() => vm.SettingUp, 10); Note($"19 pressed again, the steps: {vm.SettingUp}"); vm.CancelSetup(); Note("19 canceled | " + Say());
+        vm.OpenSignIn(); await Until(() => vm.SettingUp, 10); await Task.Delay(800); Note("19 the hand: " + await Hand("icon"));
+        Note($"19 connected: {await Until(() => vm.SetupDone, 30)}, read by itself: {await Until(() => vm.HasInfo, 40)} | " + Say());
+        cookie = "login=good-one; Max-Age=86400"; await Hand("go " + page); Note("19 closed: " + await Hand("quit"));
+        Note("18 cookies files left: " + Directory.GetFiles(Engine.CacheDir, "cookies-*").Length);
         site.Stop();
     }
 
