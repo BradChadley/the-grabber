@@ -126,7 +126,7 @@ public sealed class Stage : Decorator
     static Stage() => AffectsMeasure<Stage>(ProgressProperty);
     public Stage() { IsHitTestVisible = false; Background = Brushes.Transparent; }
     private IBrush Background { get; }
-    public override void Render(DrawingContext context) { if (IsHitTestVisible) context.FillRectangle(Background, new Rect(Bounds.Size)); }   // takes the clicks beside the panel
+    public override void Render(DrawingContext context) => context.FillRectangle(Background, new Rect(Bounds.Size));   // always there, so it takes the clicks beside the panel from the very moment it is to
 
     /// <summary>The panel is measured and laid out, not yet in view: what that costs is paid before anything moves.</summary>
     public void Ready() { ready = Moving = IsHitTestVisible = true; InvalidateVisual(); if (Child is { } c) { c.Opacity = 0; c.IsVisible = true; } InvalidateMeasure(); }
