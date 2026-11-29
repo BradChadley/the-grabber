@@ -98,6 +98,143 @@ public sealed class Reveal : Decorator
 }
 
 /// <summary>
+/// The place Settings opens in. One number, Progress, moves everything, so nothing can come apart: the window's height
+/// glides (a short window has to grow to hold the panel), the panel unfolds from the middle of what is there, the screen
+/// behind dims, and the rows come into view under a soft edge that sweeps down. Closing is the same way back.
+/// </summary>
+public sealed class Stage : Decorator
+{
+    public static readonly StyledProperty<double> ProgressProperty = AvaloniaProperty.Register<Stage, double>(nameof(Progress));
+    public double Progress { get => GetValue(ProgressProperty); set => SetValue(ProgressProperty, value); }
+    /// <summary>What lies behind: its height is the window's when the panel is closed.</summary>
+    public Control? Behind;
+    /// <summary>The soft edge over the rows.</summary>
+    public Sweep? Edge;
+    public Control? Rows, Head;
+    /// <summary>The part of the way by which the panel is solid.</summary>
+    public const double Shown = 0.3;
+    /// <summary>Called for each step, with the progress.</summary>
+    public Action<double>? Moved;
+    private const double Below = 12;   // air under the panel
+    private bool ready;
+
+    static Stage() => AffectsMeasure<Stage>(ProgressProperty);
+    public Stage() { IsHitTestVisible = false; Background = Brushes.Transparent; }
+    private IBrush Background { get; }
+    public override void Render(DrawingContext context) { if (IsHitTestVisible) context.FillRectangle(Background, new Rect(Bounds.Size)); }   // takes the clicks beside the panel
+
+    /// <summary>The panel is measured and laid out, not yet in view: what that costs is paid before anything moves.</summary>
+    public void Ready() { ready = Moving = IsHitTestVisible = true; InvalidateVisual(); if (Child is { } c) { c.Opacity = 0; c.IsVisible = true; } InvalidateMeasure(); }
+    public void Go(bool open)
+    {
+        // It takes the clicks until it is all the way back, so none lands on what is still behind it.
+        ready = false; IsHitTestVisible = true; InvalidateVisual();
+        turn++; Moving = true;
+        if (Reveal.Still || TopLevel.GetTopLevel(this) is not { } top) { Progress = open ? 1 : 0; Settle(); return; }
+        // Out with a soft landing, back a little quicker. Turned around half-way, it takes half as long.
+        double from = Progress, to = open ? 1 : 0, long_ = (open ? 480 : 420) * Math.Sqrt(Math.Abs(to - from)), at = 0;
+        if (from == to) { Settle(); return; }
+        var easing = new SplineEasing(0.38, 0.0, 0.2, 1.0);
+        int mine = turn; TimeSpan? last = null;
+        void Step(TimeSpan now)
+        {
+            if (mine != turn) return;
+            // A frame that comes late (a busy PC) moves things no further than a frame should: the glide takes a moment
+            // longer instead of jumping.
+            at += last is { } before ? Math.Clamp((now - before).TotalMilliseconds, 0, 20) : 0;
+            last = now;
+            double t = Math.Min(1, at / long_);
+            Progress = t >= 1 ? to : from + (to - from) * easing.Ease(t);
+            if (t < 1) top.RequestAnimationFrame(Step); else Settle();
+        }
+        top.RequestAnimationFrame(Step);
+        // Frames stop coming when the window is minimized or covered up by the lock screen: it still gets where it was going.
+        Avalonia.Threading.DispatcherTimer.RunOnce(() => { if (mine == turn && Progress != to) { turn++; Progress = to; Settle(); } }, TimeSpan.FromMilliseconds(long_ * 2.5 + 100));
+    }
+    /// <summary>On its way: neither the panel nor what is behind it takes the keyboard.</summary>
+    public bool Moving { get; private set; }
+    private int turn;
+    /// <summary>At rest, whichever way it came there (also when it was sent back before it had begun).</summary>
+    private void Settle()
+    {
+        Moving = false;
+        if (Progress <= 0) { IsHitTestVisible = false; if (Child is { } child) child.IsVisible = false; }
+        Moved?.Invoke(Progress); Rested?.Invoke(Progress);
+    }
+    public Action<double>? Rested;
+
+    protected override void OnPropertyChanged(AvaloniaPropertyChangedEventArgs change)
+    {
+        base.OnPropertyChanged(change);
+        if (change.Property != ProgressProperty) return;
+        double p = Progress;
+        if (Child is { } child) { child.IsVisible = p > 0 || ready; child.Opacity = Math.Clamp(p / Shown, 0, 1); }
+        // A fade here makes each thing drawn see-through by itself, not the panel as a whole: rows, card and the screen
+        // behind would all show through one another (that was the flash). So the panel fades in empty, and its rows are
+        // drawn only once it is solid, under the sweep.
+        if (Rows is { } rows) rows.Opacity = p >= Shown ? 1 : 0;
+        if (Head is { } head) head.Opacity = Math.Clamp((p - Shown * 0.7) / (Shown * 0.8), 0, 1);
+        Edge?.Set(p);
+        Moved?.Invoke(p);
+    }
+
+    protected override Size MeasureOverride(Size available)
+    {
+        if (Child is not { IsVisible: true } child) return default;
+        child.Measure(new Size(available.Width, double.PositiveInfinity));
+        // Open, it asks for its own height only, and the place takes the taller of the two: what is behind may change.
+        if (Progress >= 1) return new Size(0, child.DesiredSize.Height + Below);
+        double rest = Behind?.DesiredSize.Height ?? 0, full = Math.Min(Math.Max(rest, child.DesiredSize.Height + Below), available.Height);
+        return new Size(0, rest + (full - rest) * Progress);
+    }
+
+    protected override Size ArrangeOverride(Size size)
+    {
+        if (Child is not { IsVisible: true } child) return size;
+        double p = Progress, rest = Behind?.DesiredSize.Height ?? 0, want = child.DesiredSize.Height;
+        // How tall the place is when the panel is closed and when it is open. (A window that keeps its height has one answer.)
+        double open = size.Height, closed = size.Height;
+        if (TopLevel.GetTopLevel(this) is Window { WindowState: WindowState.Normal, SizeToContent: SizeToContent.Height } w2)
+        {
+            closed = Math.Min(rest, size.Height);
+            open = Math.Max(size.Height, Math.Min(want + Below, w2.MaxHeight - w2.ClientSize.Height + size.Height));
+        }
+        double tall = Math.Min(want, open - Below), small = Math.Max(72, Math.Min(tall * 0.62, closed - Below - 24));
+        small = Math.Min(small, tall);
+        double h = small + (tall - small) * p;
+        double topOpen = (open - Below - tall) / 2, topClosed = Math.Max(0, (closed - Below - small) / 2);
+        double y = topClosed + (topOpen - topClosed) * p;
+        double w = Math.Min(child.DesiredSize.Width, size.Width);
+        child.Arrange(new Rect(Math.Round((size.Width - w) / 2), y, w, Math.Max(0, Math.Min(h, size.Height - y))));
+        return size;
+    }
+}
+
+/// <summary>A sheet of the panel's own color with a soft upper edge: it slides down off the rows as the panel opens.</summary>
+public sealed class Sweep : Control
+{
+    private const double Soft = 140;
+    private static readonly Color Card = Color.Parse("#15171C");
+    private static readonly IBrush Solid = new Avalonia.Media.Immutable.ImmutableSolidColorBrush(Card);
+    private static readonly IBrush Fade = new Avalonia.Media.Immutable.ImmutableLinearGradientBrush(
+        [new(0, Color.FromArgb(0, Card.R, Card.G, Card.B)), new(1, Card)], startPoint: new RelativePoint(0, 0, RelativeUnit.Relative), endPoint: new RelativePoint(0, 1, RelativeUnit.Relative));
+    private double at;
+    public Sweep() { IsHitTestVisible = false; ClipToBounds = true; }
+    public void Set(double p)
+    {
+        // It starts once there is a panel to see and is off the last row just as the panel comes to rest.
+        at = Math.Clamp((p - Stage.Shown) / (1 - Stage.Shown), 0, 1);
+        IsVisible = p < 1; InvalidateVisual();
+    }
+    public override void Render(DrawingContext context)
+    {
+        double h = Bounds.Height, y = at * (h + Soft) - Soft;
+        context.FillRectangle(Fade, new Rect(0, y, Bounds.Width, Soft));
+        if (y + Soft < h) context.FillRectangle(Solid, new Rect(0, y + Soft, Bounds.Width, h - y - Soft));
+    }
+}
+
+/// <summary>
 /// The filling line on a download. It glides to each new value, unless Windows has animations turned off, in which
 /// case it simply shows it.
 /// </summary>

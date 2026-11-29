@@ -121,40 +121,18 @@
       </Style.Animations>
     </Style>
 
-    <!-- The Settings panel and the dimming behind it. Both are always there and simply come into view. -->
+    <!-- The Settings panel and the dimming behind it. How they move is Stage's business (Controls.cs). -->
     <Style Selector="Border.veil">
       <Setter Property="Transitions"><Transitions><DoubleTransition Property="Opacity" Duration="0:0:0.32" Easing="CubicEaseOut" /></Transitions></Setter>
     </Style>
     <Style Selector="Border.veil.gone"><Setter Property="Opacity" Value="0" /></Style>
-    <Style Selector="Border.scrim">
-      <!-- Dimmed by the color itself, not by making a black sheet see-through: the second way costs a copy of the whole window. -->
-      <Setter Property="Background" Value="#00000000" />
-      <Setter Property="IsHitTestVisible" Value="False" />
-      <Setter Property="Transitions"><Transitions><BrushTransition Property="Background" Duration="0:0:0.24" Easing="CubicEaseOut" /></Transitions></Setter>
-    </Style>
-    <Style Selector="Border.scrim.open"><Setter Property="Background" Value="#80000000" /><Setter Property="IsHitTestVisible" Value="True" /></Style>
     <Style Selector="Border.sheet">
       <Setter Property="Background" Value="{StaticResource Card}" />
       <Setter Property="BorderBrush" Value="{StaticResource LineHot}" />
       <Setter Property="BorderThickness" Value="1" />
       <Setter Property="CornerRadius" Value="16" />
       <Setter Property="Padding" Value="24,16,24,10" />
-      <Setter Property="BoxShadow" Value="0 18 48 0 #B0000000" />
-      <Setter Property="Opacity" Value="0" />
-      <Setter Property="IsHitTestVisible" Value="False" />
-      <Setter Property="RenderTransformOrigin" Value="50%,50%" />
-      <Setter Property="RenderTransform" Value="translateY(10px) scale(0.97)" />
-      <Setter Property="Transitions">
-        <Transitions>
-          <DoubleTransition Property="Opacity" Duration="0:0:0.2" Easing="CubicEaseOut" />
-          <TransformOperationsTransition Property="RenderTransform" Duration="0:0:0.28" Easing="CubicEaseOut" />
-        </Transitions>
-      </Setter>
-    </Style>
-    <Style Selector="Border.sheet.open">
-      <Setter Property="Opacity" Value="1" />
-      <Setter Property="IsHitTestVisible" Value="True" />
-      <Setter Property="RenderTransform" Value="translateY(0px) scale(1)" />
+      <!-- No shadow: on the dimmed screen it can hardly be seen, and drawn anew at each size it took half the frames of the glide. -->
     </Style>
     <!-- A row of Settings: no side padding of its own, and a small drawing of what the row is about. -->
     <Style Selector="Border.row.set"><Setter Property="Padding" Value="0" /></Style>
@@ -376,8 +354,6 @@
     <Style Selector="Window.still Button"><Setter Property="Transitions"><Transitions /></Setter></Style>
     <Style Selector="Window.still TextBlock.h1"><Setter Property="Transitions"><Transitions /></Setter></Style>
     <Style Selector="Window.still Border.linkbox"><Setter Property="Transitions"><Transitions /></Setter></Style>
-    <Style Selector="Window.still Border.scrim"><Setter Property="Transitions"><Transitions /></Setter></Style>
-    <Style Selector="Window.still Border.sheet"><Setter Property="Transitions"><Transitions /></Setter></Style>
     <Style Selector="Window.still Path.gear"><Setter Property="Transitions"><Transitions /></Setter></Style>
     <Style Selector="Window.still Button.icon Path"><Setter Property="Transitions"><Transitions /></Setter></Style>
     <Style Selector="Window.still Button.icon /template/ Border#Halo"><Setter Property="Transitions"><Transitions /></Setter></Style>

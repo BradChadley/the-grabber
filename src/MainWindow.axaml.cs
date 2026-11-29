@@ -34,6 +34,9 @@ public partial class MainWindow : Window
             if (e.PropertyName is nameof(MainViewModel.HasLink) or nameof(MainViewModel.HasInfo) or nameof(MainViewModel.HasItems) or nameof(MainViewModel.More) or nameof(MainViewModel.Picking) or nameof(MainViewModel.HasError) or nameof(MainViewModel.Signing) or nameof(MainViewModel.HasUndoNote))
                 if (WindowState == WindowState.Normal && SizeToContent != SizeToContent.Height) SizeToContent = SizeToContent.Height;
         };
+        Stage.Behind = Scroller; Stage.Edge = Edge; Stage.Rows = SheetScroll; Stage.Head = SheetHead; Stage.Moved = SheetMoved; Stage.Rested = SheetRested;
+        PositionChanged += (_, _) => { if (WindowState == WindowState.Normal && Screens.ScreenFromWindow(this) is { } on) MaxHeight = Math.Max(MinHeight, on.WorkingArea.Height / on.Scaling - 48); };
+        SettingsLink.PointerEntered += (_, _) => MakeRows();
         SizeChanged += (_, _) => KeepOnScreen();
         if (Reveal.Still) Classes.Add("still");
         Activated += async (_, _) => { Notice.Hide(Handle); vm.Returned(); await LookAtClipboard(); };
@@ -85,7 +88,7 @@ public partial class MainWindow : Window
     {
         nint handle = Handle;
         if (Demo.On && Demo.Shot is not null || handle == 0) { Veil.IsVisible = false; return; }
-        Native.DarkFrame(handle);
+        Native.DarkFrame(handle); Native.DarkGround(handle);
         bool hidden = Native.Cloak(handle, true);
         bool shown = false;
         void Show()
@@ -191,6 +194,7 @@ public partial class MainWindow : Window
     private async void KeysDown(object? sender, KeyEventArgs e)
     {
         if (e.Key == Key.Escape && settingsOpen) { ShowSettings(false); e.Handled = true; }
+        else if (Stage.Moving) e.Handled = true;
         // While Settings is open the screen behind it takes no shortcuts: no paste into the box, no Enter to download.
         else if (settingsOpen) { if (e.Key is Key.Enter && LinkBox.IsFocused || (e.Key is Key.V or Key.Z) && e.KeyModifiers == KeyModifiers.Control) e.Handled = true; }
         else if (SearchBox.IsFocused) { if (e.Key == Key.Escape) { if (vm.Query.Length > 0) vm.Query = ""; else LinkBox.Focus(); e.Handled = true; } }
@@ -390,31 +394,51 @@ public partial class MainWindow : Window
     private void QualityClick(object? sender, RoutedEventArgs e) => Menu(sender, MainViewModel.QualityOptions.Select(o => (o.Label, (Action)(() => vm.SetQuality(o.Value)))));
     private void SubLangClick(object? sender, RoutedEventArgs e) => Menu(sender, vm.SubOptions.Select(o => (o.Label, (Action)(() => vm.SetSubLang(o.Code)))));
     private bool settingsOpen;
+    private int sheetTurn;
     private void SettingsClick(object? sender, RoutedEventArgs e) => ShowSettings(!settingsOpen);
-    private void ScrimPressed(object? sender, PointerPressedEventArgs e) { ShowSettings(false); e.Handled = true; }
+    private void ScrimPressed(object? sender, PointerPressedEventArgs e) { if (e.Source != Stage) return; e.Handled = true; if (!Sheet.Bounds.Contains(e.GetPosition(Stage))) ShowSettings(false); /* a press on the panel while it is still coming is not one beside it */ }
 
-    /// <summary>Eases the Settings panel in or out. It is always part of the window; only its look changes, so both ways are a glide.</summary>
+    private void MakeRows() { if (SheetRows.Content is null && Resources["SettingsRows"] is Avalonia.Controls.Templates.IDataTemplate rows) SheetRows.Content = rows.Build(vm); }
+    private void SheetMoved(double p)
+    {
+        // Dimmed by the color itself, not by making a black sheet see-through: that way costs a copy of the whole window.
+        Scrim.Background = p > 0 ? new Avalonia.Media.Immutable.ImmutableSolidColorBrush(Colors.Black, 0.55 * p) : null;
+        if (p >= 1) SheetScroll.VerticalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Auto;
+        // Closed, it is switched off: Tab must not land on words nobody can see.
+        if (p <= 0 && !settingsOpen) Sheet.IsEnabled = false;
+    }
+
+    /// <summary>Opens the Settings panel, or puts it away. How it moves is Stage's business.</summary>
     internal async void ShowSettings(bool open)
     {
         if (settingsOpen == open) return;
-        settingsOpen = open;
-        Scrim.Classes.Set("open", open); Sheet.Classes.Set("open", open); SettingsLink.Classes.Set("open", open);
-        // Closed, the panel is only see-through, so it is switched off as well: Tab must not land on words nobody can
-        // see. It is switched off once it has faded, so the fade does not show it grayed. Open, Tab stays inside it.
-        if (!open)
-        {
-            LinkBox.Focus();
-            // The rows leave the layout too, so a short window goes back to its own height.
-            DispatcherTimer.RunOnce(() => { if (!settingsOpen) { Sheet.IsEnabled = false; SheetRows.IsVisible = false; } }, TimeSpan.FromMilliseconds(Reveal.Still ? 0 : 240));
-            return;
-        }
-        // Made on first open, then kept: the rows are ready before the panel starts to ease in.
-        if (SheetRows.Content is null && Resources["SettingsRows"] is Avalonia.Controls.Templates.IDataTemplate rows) SheetRows.Content = rows.Build(vm);
-        SheetRows.IsVisible = true;
+        settingsOpen = open; int mine = ++sheetTurn;
+        SettingsLink.Classes.Set("open", open);
+        SheetScroll.VerticalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Hidden;
+        Sheet.IsHitTestVisible = false;
+        if (!open) { LinkBox.Focus(); Stage.Go(false); return; }
+        // A height the user chose by hand is kept (the rows scroll in it), unless it leaves no room to speak of.
+        if (WindowState == WindowState.Normal && SizeToContent != SizeToContent.Height && ClientSize.Height < 420) SizeToContent = SizeToContent.Height;
+        MakeRows();
         Sheet.IsEnabled = true;
-        SheetClose.Focus();
         vm.ReadApp();
-        if (!Demo.On) await vm.ReadEngine();
+        // Laid out first, out of view, and the motion begun only on the frame after that: the first opening must not
+        // lose its first steps to the work of making the rows.
+        if (Stage.Progress <= 0 && !Reveal.Still)
+        {
+            Stage.Ready();
+            for (int i = 0; i < 2; i++) { var next = new TaskCompletionSource(); RequestAnimationFrame(_ => next.TrySetResult()); await Task.WhenAny(next.Task, Task.Delay(120)); }
+            if (mine != sheetTurn) return;   // sent back before it began
+        }
+        Stage.Go(true);
+    }
+    /// <summary>The panel has come to rest, open or closed.</summary>
+    private async void SheetRested(double p)
+    {
+        if (p < 1 || !settingsOpen) return;
+        Sheet.IsHitTestVisible = true;
+        SheetClose.Focus();
+        if (!Demo.On) await vm.ReadEngine();   // it starts programs to ask their versions: not while things move
     }
     private async void UpdateEngineClick(object? sender, RoutedEventArgs e) => await vm.UpdateEngine();
     private async void AppClick(object? sender, RoutedEventArgs e) => await vm.AppAction();
@@ -811,6 +835,84 @@ internal static class Demo
     /// Opens and folds "More choices" eight times and notes how the frames came: how many, the longest wait between two,
     /// and how much processor time the whole thing took. This is the app's heaviest animation (the card re-lays out every frame).
     /// </summary>
+    /// <summary>
+    /// How Settings opens and closes: each frame's time and the window's height, and, a thousand times a second, the
+    /// color of the window's own lower edge, so a moment of unpainted window is caught however short. Nothing but the
+    /// app's own window is read.
+    /// </summary>
+    private static async void SheetMotion(MainWindow window)
+    {
+        await Task.Delay(1500);
+        if (Shot is not null)
+        {
+            // The panel stopped at steps along the way, drawn.
+            var stage = window.Find<Stage>("Stage")!;
+            window.ShowSettings(true); await Task.Delay(900);
+            foreach (int step in (int[])[8, 20, 40, 60, 80, 95, 100])
+            {
+                stage.Progress = step / 100.0; await Task.Delay(250);
+                using var picture = new RenderTargetBitmap(new PixelSize((int)window.ClientSize.Width, (int)window.ClientSize.Height), new Vector(96, 96));
+                picture.Render(window); picture.Save(Shot.Replace(".png", $"-{step:000}.png"), PngBitmapEncoderOptions.Default);
+            }
+            window.Close(); return;
+        }
+        nint hwnd = window.TryGetPlatformHandle()!.Handle;
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        var frames = new List<(double At, double Height)>(); var odd = new List<(double At, int Height, uint Color)>(); bool on = true; string lines = "";
+        void Frame(TimeSpan _) { frames.Add((clock.Elapsed.TotalMilliseconds, window.ClientSize.Height)); if (on) window.RequestAnimationFrame(Frame); }
+        window.RequestAnimationFrame(Frame);
+        // Points that are lit whenever the window is drawn (on the gear, whose place never moves): found once at rest.
+        int wide = (int)(window.ClientSize.Width * window.RenderScaling); var lit = new List<(int X, int Y)>();
+        static uint Most(uint c) => c == 0xFFFFFFFF ? 255 : Math.Max(c & 255, Math.Max(c >> 8 & 255, c >> 16 & 255));
+        for (int y = 4; y < 40 && lit.Count < 4; y++) for (int x = wide - 180; x < wide - 4 && lit.Count < 4; x++) if (Most(Native.PixelOf(hwnd, x, y)) > 110) { lit.Add((x, y)); x += 25; }
+        var blank = new List<(double At, int Height)>(); int looks = 0;
+        var watch = new Thread(() =>
+        {
+            while (on)
+            {
+                int h = Native.HeightOf(hwnd); uint c = Native.PixelOf(hwnd, 12, h - 6); looks++;
+                if (c != 0xFFFFFFFF && Most(c) > 40) lock (odd) odd.Add((clock.Elapsed.TotalMilliseconds, h, c));
+                // The buttons gone dark: the window was shown with nothing drawn in it.
+                if (lit.Count > 0 && lit.All(p => Most(Native.PixelOf(hwnd, p.X, p.Y)) < 60)) lock (odd) blank.Add((clock.Elapsed.TotalMilliseconds, h));
+            }
+        }) { IsBackground = true };
+        watch.Start();
+        for (int i = 0; i < 6; i++)
+        {
+            bool open = i % 2 == 0;
+            frames.Clear(); lock (odd) { odd.Clear(); blank.Clear(); } looks = 0; clock.Restart();
+            using var self = System.Diagnostics.Process.GetCurrentProcess(); var cpu = self.TotalProcessorTime;
+            window.ShowSettings(open);
+            double call = clock.Elapsed.TotalMilliseconds;
+            await Task.Delay(1100);
+            self.Refresh(); double used = (self.TotalProcessorTime - cpu).TotalMilliseconds;
+            var f = frames.Where(x => x.At < 1000).ToArray();
+            double jump = 0, jumpAt = 0, gap = 0, gapAt = 0; int turns = 0, sign = 0;
+            for (int k = 1; k < f.Length; k++)
+            {
+                double d = f[k].Height - f[k - 1].Height, t = f[k].At - f[k - 1].At;
+                if (Math.Abs(d) > Math.Abs(jump)) (jump, jumpAt) = (d, f[k].At);
+                if (t > gap && f[k].At < 700) (gap, gapAt) = (t, f[k].At);
+                if (d != 0) { if (sign != 0 && Math.Sign(d) != sign) turns++; sign = Math.Sign(d); }
+            }
+            lines += $"{(open ? "open " : "close")} {i / 2 + 1} | height {f[0].Height:0} to {f[^1].Height:0} | biggest step {jump:0} px at {jumpAt:0} ms, turned back {turns} | longest wait {gap:0} ms at {gapAt:0} | frames {f.Count(x => x.At < 600)} in 600 ms | call {call:0} ms | processor {used:0} ms | BLANK {blank.Count} of {looks} looks ({lit.Count} points) {string.Join(" ", blank.Take(4).Select(o => $"{o.At:0}ms"))} | light {odd.Count} {string.Join(" ", odd.Take(3).Select(o => $"{o.At:0}ms {o.Height} {o.Color:X6}"))}\n"
+                + "   " + string.Join(" ", f.Where((x, k) => k > 0 && x.At < 700).Select(x => $"{x.At:0}:{x.Height:0}")) + "\n";
+        }
+        // Pressed fast, in every rhythm: it always ends as it was last asked to.
+        var sheet = window.Find<Border>("Sheet")!; var place = window.Find<Stage>("Stage")!;
+        foreach (int wait in (int[])[0, 5, 20, 60, 150, 300])
+        {
+            for (int i = 0; i < 5; i++) { window.ShowSettings(i % 2 == 0); await Task.Delay(wait); }
+            await Task.Delay(900); bool up = sheet.IsVisible && sheet.IsEnabled && place.Progress == 1 && sheet.Opacity == 1;
+            window.ShowSettings(false); window.ShowSettings(true); window.ShowSettings(false); await Task.Delay(900);
+            lines += $"toggled every {wait} ms | open at the end {up} | closed after {!sheet.IsVisible && !sheet.IsEnabled && place.Progress == 0 && !place.IsHitTestVisible} | height {window.ClientSize.Height:0}\n";
+        }
+        window.ShowSettings(true); window.ShowSettings(false); await Task.Delay(500); lines += $"sent back before it began | closed {!sheet.IsVisible && !sheet.IsEnabled}\n";
+        on = false;
+        File.WriteAllText(Environment.GetEnvironmentVariable("GRAB_LOG") ?? Path.Combine(Engine.DataDir, "sheet.log"), lines);
+        window.Close();
+    }
+
     private static async void Motion(MainWindow window, MainViewModel vm)
     {
         await Task.Delay(1200);
@@ -912,6 +1014,7 @@ internal static class Demo
             vm.Picking = true; vm.Toggle(vm.Entries[2]); vm.Toggle(vm.Entries[6]);
         }
         if (State == "hover") { vm.DemoRows(); Hover(window); return; }
+        if (State is "sheet" or "sheet-full") { if (State == "sheet-full") { vm.LinkText = info.Url; vm.Show(info, null); vm.DemoRows(); } SheetMotion(window); return; }
         if (State == "motion") { vm.LinkText = info.Url; vm.Show(info, null); Motion(window, vm); }
         if (Shot is null) return;
         DispatcherTimer.RunOnce(() =>

@@ -71,6 +71,30 @@ internal static partial class Native
     [LibraryImport("user32.dll", EntryPoint = "SystemParametersInfoW")] [return: MarshalAs(UnmanagedType.Bool)]
     private static partial bool SystemParametersInfo(uint action, uint param, out int value, uint flags);
 
+    // For a check of the window's own motion (Demo.SheetMotion).
+    [LibraryImport("user32.dll")] private static partial nint GetDC(nint window);
+    [LibraryImport("user32.dll")] private static partial int ReleaseDC(nint window, nint dc);
+    [LibraryImport("gdi32.dll")] private static partial uint GetPixel(nint dc, int x, int y);
+    [StructLayout(LayoutKind.Sequential)] private struct Box { public int L, T, R, B; }
+    [LibraryImport("user32.dll")] private static partial int GetClientRect(nint window, out Box box);
+    public static int HeightOf(nint window) { GetClientRect(window, out var b); return b.B; }
+    public static uint PixelOf(nint window, int x, int y) { nint dc = GetDC(window); uint c = GetPixel(dc, x, y); ReleaseDC(window, dc); return c; }
+
+    [LibraryImport("gdi32.dll")] private static partial nint CreateSolidBrush(uint color);
+    [LibraryImport("user32.dll", EntryPoint = "SetClassLongPtrW")] private static partial nint SetClassLongPtr(nint window, int what, nint value);
+    /// <summary>
+    /// Where the window has grown and the app has not drawn yet, Windows puts the page's color; left alone, the first
+    /// growth shows white there (measured: 6 starts of 12). That only goes together with the second line: the window's
+    /// class asks Windows to throw the whole picture away at every change of size, and with a color to fill it with, it
+    /// would, so the window would go blank at each step of a glide. What is already drawn now stays.
+    /// </summary>
+    public static void DarkGround(nint window)
+    {
+        SetClassLongPtr(window, -26, GetClassLongPtr(window, -26) & ~3);   // not CS_HREDRAW, not CS_VREDRAW
+        SetClassLongPtr(window, -10, CreateSolidBrush(0x110E0D));
+    }
+    [LibraryImport("user32.dll", EntryPoint = "GetClassLongPtrW")] private static partial nint GetClassLongPtr(nint window, int what);
+
     public static void BringUp(nint window) { if (IsIconic(window)) ShowWindow(window, 9); SetForegroundWindow(window); }
     public static void ShowExisting(string title)
     {
