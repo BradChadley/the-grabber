@@ -148,7 +148,7 @@ internal static class Browser
         {
             Directory.CreateDirectory(Engine.DataDir);
             File.WriteAllText(file, PageText);
-            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(file) { UseShellExecute = true })?.Dispose();
+            Engine.StartQuiet(new System.Diagnostics.ProcessStartInfo(file) { UseShellExecute = true })?.Dispose();
             return true;
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception) { return false; }

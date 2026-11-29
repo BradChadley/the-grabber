@@ -62,6 +62,8 @@ public sealed class DownloadItem : Observable
     public bool SignInFailed;
     /// <summary>It is being tried again because the sign-in changed.</summary>
     public bool SignInTry;
+    /// <summary>The sign-in its run goes with, while it runs signed in.</summary>
+    public string SignSource = "";
     /// <summary>Which choice of sign-in its run began with.</summary>
     public int SignInRound;
     public Follow? AskedOf;
@@ -418,6 +420,8 @@ public sealed class Saved
     public bool Sponsors { get; set; }
     /// <summary>Where a sign-in comes from when a site asks for one (see Engine.SignIn).</summary>
     public string SignIn { get; set; } = "";
+    /// <summary>Sites signed in to with a browser of the app's own (see OwnBrowser).</summary>
+    public List<SignedIn> SignIns { get; set; } = [];
     /// <summary>When the app last looked for a newer yt-dlp (it looks once a day).</summary>
     public long EngineChecked { get; set; }
     /// <summary>When the app last looked for a newer version of itself (it looks once a day).</summary>
@@ -442,6 +446,7 @@ public sealed class Saved
 [JsonSourceGenerationOptions(WriteIndented = false)]
 [JsonSerializable(typeof(Saved))]
 [JsonSerializable(typeof(Follow))]
+[JsonSerializable(typeof(SignedIn))]
 internal sealed partial class SavedJson : JsonSerializerContext;
 
 /// <summary>

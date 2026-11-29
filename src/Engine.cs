@@ -74,6 +74,8 @@ public sealed class VideoInfo
     public string Url = "", Title = "", By = "", ThumbUrl = "", Site = "";
     public double Duration;
     public bool IsPlaylist, HasSubs, SignIn;
+    /// <summary>The sign-in it was read with, when it was read signed in.</summary>
+    public string SignSource = "";
     /// <summary>The video's own id with its site ("Youtube-abc123").</summary>
     public string? VideoKey;
     /// <summary>The subtitles this video has: the site's own first, then a few of those made by machine (Auto).</summary>
@@ -114,85 +116,38 @@ public static class Kinds
 }
 
 /// <summary>
-/// Where the sign-in comes from, seen from outside: when its files last changed, whether the browser holds them, and
-/// whether it locks them to itself. Nothing in them is read: only their dates and sizes, and whether a key is named.
+/// Where the sign-in comes from, seen from outside: when Firefox's sign-in files, or the cookies file, last changed.
+/// Nothing in them is read: only their dates and sizes. (Chrome, Edge and Brave are signed in with in windows of the
+/// app's own, see OwnBrowser: their own files are never looked at.)
 /// </summary>
 public static class SignInSource
 {
-    // A check points these at folders of its own, so the real browsers are not touched.
+    // A check points these at folders of its own, so the real browser is not touched.
     private static string Root(Environment.SpecialFolder folder) => Environment.GetEnvironmentVariable("GRAB_PROFILES") is { Length: > 0 } standIn ? standIn : Environment.GetFolderPath(folder);
-    private static string? Chromium => Engine.SignIn switch { "chrome" => @"Google\Chrome", "edge" => @"Microsoft\Edge", "brave" => @"BraveSoftware\Brave-Browser", _ => null } is { } name
-        ? Path.Combine(Root(Environment.SpecialFolder.LocalApplicationData), name, "User Data") : null;
 
-    private static IEnumerable<string> Files()
+    private static string[] FirefoxHomes()
     {
-        if (Engine.SignIn.StartsWith("file:", StringComparison.Ordinal)) return [Engine.SignIn[5..]];
-        if (Engine.SignIn == "firefox")
-        {
-            string[] homes = [Path.Combine(Root(Environment.SpecialFolder.ApplicationData), "Mozilla", "Firefox", "Profiles"), .. Store()];
-            return homes.Where(Directory.Exists).SelectMany(Directory.EnumerateDirectories).SelectMany(p => new[] { Path.Combine(p, "cookies.sqlite"), Path.Combine(p, "cookies.sqlite-wal") });
-        }
-        if (Chromium is not { } data || !Directory.Exists(data)) return [];
-        return Directory.EnumerateDirectories(data).Select(p => Path.Combine(p, "Network", "Cookies"));
-
-        // Firefox from the Microsoft Store keeps its profiles in a folder of its own.
-        static IEnumerable<string> Store()
-        {
-            string packages = Path.Combine(Root(Environment.SpecialFolder.LocalApplicationData), "Packages");
-            return Directory.Exists(packages) ? Directory.EnumerateDirectories(packages, "Mozilla.Firefox_*").Select(p => Path.Combine(p, "LocalCache", "Roaming", "Mozilla", "Firefox", "Profiles")) : [];
-        }
+        string packages = Path.Combine(Root(Environment.SpecialFolder.LocalApplicationData), "Packages");
+        return [Path.Combine(Root(Environment.SpecialFolder.ApplicationData), "Mozilla", "Firefox", "Profiles"),
+            // Firefox from the Microsoft Store keeps its profiles in a folder of its own.
+            .. Directory.Exists(packages) ? Directory.EnumerateDirectories(packages, "Mozilla.Firefox_*").Select(p => Path.Combine(p, "LocalCache", "Roaming", "Mozilla", "Firefox", "Profiles")) : []];
     }
+    public static bool HasFirefox { get { try { return FirefoxHomes().Any(Directory.Exists); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return false; } } }
 
-    /// <summary>Held by another program: only a sharing refusal says so. A file that is gone, or may not be opened, is another matter.</summary>
-    private static bool Locked(string file)
-    {
-        try { using var f = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete); return false; }
-        catch (IOException e) { return e.HResult is unchecked((int)0x80070020) or unchecked((int)0x80070021); }
-        catch (UnauthorizedAccessException) { return false; }
-    }
-
-    /// <summary>The browser is open and keeps its sign-in file to itself.</summary>
-    private static bool IsHeld { get { try { return Chromium is not null && Files().Any(f => File.Exists(f) && Locked(f)); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return false; } } }
-
-    /// <summary>Chrome and its kin encrypt their sign-ins so that only they can read them (since Chrome 127): no other program can, whether the browser is open or not.</summary>
-    private static bool IsLockedAway
-    {
-        get
-        {
-            if (Chromium is not { } data) return false;
-            try
-            {
-                using var state = new FileStream(Path.Combine(data, "Local State"), FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-                using var doc = JsonDocument.Parse(state);
-                return doc.RootElement.ValueKind == JsonValueKind.Object && doc.RootElement.TryGetProperty("os_crypt", out var crypt) && crypt.ValueKind == JsonValueKind.Object
-                    && crypt.TryGetProperty("app_bound_encrypted_key", out var key) && key.ValueKind == JsonValueKind.String && key.GetString() is { Length: > 0 };
-            }
-            catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException) { return false; }
-        }
-    }
-
-    /// <summary>What the last look found, for the words of an error. The looking itself touches the disk, so it is done off the window's thread.</summary>
-    public static bool Held { get; private set; }
-    public static bool LockedAway { get; private set; }
-    public static async Task LookAsync()
-    {
-        string source = Engine.SignIn;
-        var (locked, held) = await Task.Run(() => IsLockedAway ? (true, false) : (false, IsHeld));
-        if (source == Engine.SignIn) (LockedAway, Held) = (locked, held);   // else another was chosen meanwhile
-    }
-    public static void Unknown() => LockedAway = Held = false;
+    private static IEnumerable<string> Files(string source) => source.StartsWith("file:", StringComparison.Ordinal) ? [source[5..]]
+        : FirefoxHomes().Where(Directory.Exists).SelectMany(Directory.EnumerateDirectories).SelectMany(p => new[] { Path.Combine(p, "cookies.sqlite"), Path.Combine(p, "cookies.sqlite-wal") });
 
     /// <summary>
-    /// Changes when the sign-in may have: another source, newer files, or a browser that let go of them. Null when there
-    /// is nothing to wait for (off, or a browser that locks its sign-ins away), "" when it could not be looked at just now.
+    /// Changes when the sign-in may have. Null when there is nothing to wait for (off, or a browser of the app's own,
+    /// whose window closing says so itself), "" when it could not be looked at just now.
     /// </summary>
     public static string? Stamp()
     {
-        if (Engine.SignIn.Length == 0 || IsLockedAway) return null;
+        string source = Engine.SignIn;
+        if (source.Length == 0 || OwnBrowser.Is(source)) return null;
         try
         {
-            return Engine.SignIn + string.Concat(Files().Select(f => new FileInfo(f)).Where(f => f.Exists)
-                .Select(f => $"|{f.LastWriteTimeUtc.Ticks}:{f.Length}:{(Chromium is not null && Locked(f.FullName) ? "held" : "")}"));
+            return source + string.Concat(Files(source).Select(f => new FileInfo(f)).Where(f => f.Exists).Select(f => $"|{f.LastWriteTimeUtc.Ticks}:{f.Length}"));
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException) { return ""; }
     }
@@ -201,7 +156,7 @@ public static class SignInSource
 /// <summary>The cut made here failed: ffmpeg's trouble, not the engine's, so no newer yt-dlp is fetched for it.</summary>
 public sealed class CutException(string message) : Exception(message);
 
-public sealed class EngineException(string message, string? raw = null) : Exception(message)
+public class EngineException(string message, string? raw = null) : Exception(message)
 {
     /// <summary>The engine's own error line, for deciding what to do about it.</summary>
     public string? Raw { get; } = raw;
@@ -233,25 +188,62 @@ public static class Engine
 
     /// <summary>Where a sign-in comes from when a site asks for one: "", a browser's name, or "file:" and a cookies file.</summary>
     public static string SignIn = "";
-    public static string SignInName => SignIn.Length == 0 ? "Off" : SignIn.StartsWith("file:", StringComparison.Ordinal) ? Path.GetFileName(SignIn[5..]) : char.ToUpperInvariant(SignIn[0]) + SignIn[1..];
+    public static string SignInName => SignIn.Length == 0 ? "Off" : SignIn.StartsWith("file:", StringComparison.Ordinal) ? Path.GetFileName(SignIn[5..]) : OwnBrowser.Named(SignIn);
+    /// <summary>There is a sign-in to try on this link: one of the user's own, or the site has been signed in to here.</summary>
+    public static bool CanSign(string link) => SignIn.Length > 0 && (!OwnBrowser.Is(SignIn) || OwnBrowser.Knows(SignIn, OwnBrowser.Site(link)));
+    /// <summary>Before a run that is to be signed in: the site's cookies are read if they have not been yet.</summary>
+    public static Task SignInReady(string source, string link, CancellationToken ct = default) => OwnBrowser.ReadyAsync(source, OwnBrowser.Site(link), ct);
 
     /// <summary>
     /// The arguments that carry the sign-in. A cookies file is never handed over itself: yt-dlp writes its cookie jar
     /// back to the file it is given, so each run gets its own copy (returned in <paramref name="copy"/>, to be deleted
     /// when the run ends) and the user's export is only ever read.
     /// </summary>
-    private static string[] CookieArgs(out string? copy)
+    /// <summary>The cookies files in use, whose sign-in each holds, and the engine that reads it: forgetting one sees to it that neither is left.</summary>
+    private static readonly Dictionary<string, (string Whose, Process? By)> copies = [];
+    public static bool AnyCopies { get { try { return Directory.EnumerateFiles(CacheDir, "cookies-*.txt").Any(); } catch (DirectoryNotFoundException) { return false; } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return true; } } }
+    /// <summary>The engine that goes with this copy, from its start.</summary>
+    public static void Using(string? copy, Process by) { if (copy is not null) lock (copies) { if (copies.TryGetValue(copy, out var c)) copies[copy] = (c.Whose, by); else if (!File.Exists(copy)) Kill(by); } }
+    /// <summary>The run a copy was for has ended.</summary>
+    public static void Done(string? copy) { TryDelete(copy); if (copy is not null && !File.Exists(copy)) lock (copies) copies.Remove(copy); }
+    /// <summary>Stops whatever runs with a site's sign-in, the card's read, a download and a followed list's look alike, and removes its copies.</summary>
+    public static async Task<bool> NoCopiesLeft(string browser, string site)
+    {
+        for (int go = 0; ; go++)
+        {
+            (string File, Process? By)[] left; lock (copies) left = [.. copies.Where(c => c.Value.Whose == browser + "|" + site).Select(c => (c.Key, c.Value.By))];
+            foreach (var (file, by) in left) { Kill(by); Done(file); }
+            if (left.Length == 0) return true;
+            if (go >= 30) return left.All(f => !File.Exists(f.File));
+            await Task.Delay(100);
+        }
+    }
+
+    private static string[] CookieArgs(string source, string link, out string? copy)
     {
         copy = null;
-        if (SignIn.Length == 0) return [];
-        if (!SignIn.StartsWith("file:", StringComparison.Ordinal)) return ["--cookies-from-browser", SignIn];
+        if (source.Length == 0) return [];
+        string? jar = null;
+        bool own = OwnBrowser.Is(source);
+        if (!own && !source.StartsWith("file:", StringComparison.Ordinal)) return ["--cookies-from-browser", source];
         try
         {
             Directory.CreateDirectory(CacheDir);
             string temp = Path.Combine(CacheDir, "cookies-" + Guid.NewGuid().ToString("N") + ".txt");
-            File.Copy(SignIn[5..], temp, true);
-            File.SetAttributes(temp, FileAttributes.Normal);   // a read-only export must not make the copy read-only
             copy = temp;
+            if (own)
+            {
+                // Taken and written down in one step, and looked at again once written: a Forget meanwhile sees the copy, or
+                // this sees the Forget. There is no moment in between.
+                lock (copies) { if ((jar = OwnBrowser.Jar(source, OwnBrowser.Site(link))) is null) { copy = null; return []; } copies[temp] = (source + "|" + OwnBrowser.Site(link), null); }
+                File.WriteAllText(temp, jar);
+                if (!OwnBrowser.Knows(source, OwnBrowser.Site(link))) { Done(temp); return []; }
+            }
+            else
+            {
+                File.Copy(source[5..], temp, true);
+                File.SetAttributes(temp, FileAttributes.Normal);   // a read-only export must not make the copy read-only
+            }
             return ["--cookies", temp];
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return []; }
@@ -263,6 +255,7 @@ public static class Engine
     /// <summary>The site itself would not serve this without a sign-in (not a proxy asking, not a cookie that would not load).</summary>
     public static bool WantsSignIn(string? error)
     {
+        if (SignInTrouble.Is(error)) return true;
         if (error is null || CookieTrouble(error) || error.Contains("proxy", StringComparison.OrdinalIgnoreCase)) return false;
         bool Has(string s) => error.Contains(s, StringComparison.OrdinalIgnoreCase);
         return Has("confirm your age") || Has("Sign in to") || Has("login required") || Has("members-only") || Has("log in to") || Has("need to log in") || Has("only available for registered") || Has("Use --cookies");
@@ -428,6 +421,10 @@ public static class Engine
         }
     }
 
+    /// <summary>Starts a program of another kind. Never at the same moment as any other start, so what one is meant to inherit the other does not.</summary>
+    public static Process? StartQuiet(Func<Process?> start, Action? after = null) { lock (swap) { try { return start(); } finally { after?.Invoke(); } } }
+    public static Process? StartQuiet(ProcessStartInfo psi) => StartQuiet(() => Process.Start(psi));
+
     public static void Kill(Process? p)
     {
         try { if (p is { HasExited: false }) p.Kill(entireProcessTree: true); }
@@ -451,16 +448,26 @@ public static class Engine
     // ---- reading a link -------------------------------------------------------------------------------------------
 
     /// <summary>Reads a link: title, length, picture, and which sizes exist.</summary>
-    public static async Task<VideoInfo> ProbeAsync(string url, CancellationToken ct, bool signIn = false)
+    public static async Task<VideoInfo> ProbeAsync(string url, CancellationToken ct, bool signIn = false, string? with = null)
     {
         Directory.CreateDirectory(CacheDir);
         string file = Path.Combine(CacheDir, Guid.NewGuid().ToString("N") + ".json");
         string? cookies = null;
-        string source = SignIn;
+        string source = with ?? SignIn;
         try
         {
-            string[] sign = signIn ? CookieArgs(out cookies) : [];
+            // One sign-in from start to end: the one chosen when the read began, whatever is chosen meanwhile. Preparing it
+            // touches the disk (a cookies file can be on a share that is gone), so not on the window's thread.
+            string[] sign = [];
+            if (signIn)
+            {
+                await SignInReady(source, url, ct);
+                (sign, cookies) = await Task.Run(() => (CookieArgs(source, url, out string? c), c));
+                ct.ThrowIfCancellationRequested();
+                if (sign.Length == 0) throw new SignInTrouble(SignInTrouble.Unusable);
+            }
             using var p = Start([.. sign, "-J", "--flat-playlist", "--no-playlist", "--", url]);
+            Using(cookies, p);
             string errors;
             try
             {
@@ -471,12 +478,12 @@ public static class Engine
             }
             // Whatever stops the read (a new link, a full drive), the engine is stopped with it and its half-file removed.
             catch (Exception) { Kill(p); TryDelete(file); throw; }
-            if (p.ExitCode != 0 || new FileInfo(file).Length < 2) { TryDelete(file); string? raw = FirstThat(errors, WantsSignIn) ?? LastError(errors); if (SignIn.Length > 0 && (WantsSignIn(raw) || CookieTrouble(raw))) await SignInSource.LookAsync(); if (source != SignIn && (WantsSignIn(raw) || CookieTrouble(raw))) throw new EngineException(OtherSignIn, raw); throw new EngineException(Plain(raw), raw); }
+            if (p.ExitCode != 0 || new FileInfo(file).Length < 2) { TryDelete(file); string? raw = FirstThat(errors, WantsSignIn) ?? LastError(errors); if (source != SignIn && (WantsSignIn(raw) || CookieTrouble(raw))) throw new EngineException(OtherSignIn, raw); throw new EngineException(Plain(raw), raw); }
             try
             {
                 var info = await Task.Run(() => Parse(file, url), ct);
                 if (info.NotMedia) { TryDelete(file); throw new EngineException(NotMediaText); }
-                info.SignIn = signIn;
+                info.SignIn = signIn; info.SignSource = signIn ? source : "";
                 // A playlist's details are not reused. Nor are details read while signed in: they can carry the session
                 // inside them, and must not outlive the run or a later "Off" in Settings. The download reads the page again.
                 if (info.IsPlaylist || signIn) TryDelete(file); else info.InfoFile = file;
@@ -485,7 +492,7 @@ public static class Engine
             catch (Exception e) when (e is JsonException or KeyNotFoundException or InvalidOperationException) { TryDelete(file); throw new EngineException("That link could not be read."); }
             catch (OperationCanceledException) { TryDelete(file); throw; }
         }
-        finally { TryDelete(cookies); }
+        finally { Done(cookies); }
     }
 
     private static VideoInfo Parse(string file, string url)
@@ -637,7 +644,7 @@ public static class Engine
     };
 
     /// <summary>The command line for a download. <paramref name="cookies"/> is a private copy of the cookies file, if one was made; delete it when the run ends.</summary>
-    public static List<string> DownloadArgs(Request r, string stage, bool useInfo, out string? cookies)
+    public static List<string> DownloadArgs(Request r, string stage, bool useInfo, string signIn, out string? cookies)
     {
         cookies = null;
         var a = new List<string>
@@ -659,7 +666,7 @@ public static class Engine
         // A followed list's videos carry their own id in front while they are in the working folder (it comes off as they
         // land): two videos with one title and one place in the list can never be taken for each other.
         if (r.Marked) a[^1] = "%(id).40B" + IdEnd + "%(playlist_index&{} - |)s" + NameFor(r.Names).Replace(".180B", ".136B").Replace(".160B", ".116B").Replace(".170B", ".126B");
-        if (r.SignIn) a.AddRange(CookieArgs(out cookies));
+        if (r.SignIn) a.AddRange(CookieArgs(signIn, r.Url, out cookies));
         if (RateLimit.Length > 0) a.AddRange(["--limit-rate", RateLimit]);
         if (r.Items is { Length: > 0 }) a.AddRange(["--playlist-items", r.Items]);
         // The picked videos by their own ids as well (see Request.Ids). Very long lists skip this to keep the command line sane.
@@ -844,11 +851,9 @@ public static class Engine
         if (string.IsNullOrWhiteSpace(error)) return "Something went wrong and the engine did not say what.";
         bool Has(string s) => error.Contains(s, StringComparison.OrdinalIgnoreCase);
         if (Has("Unsupported URL") || Has("is not a valid URL")) return "This site or link is not supported.";
-        if (SignIn.Length > 0 && CookieTrouble(error)) return SignInSource.LockedAway
-            ? $"{SignInName} does not let other programs read its sign-ins, open or closed. Sign in on the site in Firefox and choose Firefox here, or choose a cookies file."
-            : SignInSource.Held ? $"{SignInName} is open and holds its sign-ins. Close it fully." : $"Could not read the sign-in from {SignInName}.";
-        if (WantsSignIn(error)) return SignIn.Length == 0 ? "This one needs a sign-in. Choose where yours is."
-            : SignInSource.LockedAway ? $"The site wants a sign-in, and {SignInName} does not let other programs read its own. Sign in on the site in Firefox and choose Firefox here, or choose a cookies file."
+        if (SignInTrouble.Is(error)) return error;
+        if (SignIn.Length > 0 && CookieTrouble(error)) return $"Could not read the sign-in from {SignInName}.";
+        if (WantsSignIn(error)) return SignIn.Length == 0 || OwnBrowser.Is(SignIn) ? "This one needs a sign-in. Paste its link above to sign in."
             : SignIn.StartsWith("file:", StringComparison.Ordinal) ? "The site still wants a sign-in. Save a fresh cookies file over the old one."
             : $"The site still wants a sign-in. Sign in there in {SignInName}.";
         if (Has("Private video")) return "This video is private.";
@@ -1309,9 +1314,10 @@ internal static partial class Jobs
     /// <summary>False when Windows would not set the job up or take a process into it; the app's own stop on close is then the only guard.</summary>
     public static bool Holding { get; private set; }
 
-    public static void Adopt(Process p)
+    /// <summary>The job, made when first wanted; 0 when Windows would not make it.</summary>
+    public static nint Handle
     {
-        try
+        get
         {
             lock (gate)
             {
@@ -1324,7 +1330,15 @@ internal static partial class Jobs
                     else if (made != 0) CloseHandle(made);   // a job without the rule would promise what it cannot keep
                 }
             }
-            Holding = job != 0 && AssignProcessToJobObject(job, p.Handle);
+            return job;
+        }
+    }
+
+    public static void Adopt(Process p)
+    {
+        try
+        {
+            Holding = Handle != 0 && AssignProcessToJobObject(job, p.Handle);
         }
         catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception) { Holding = false; }
     }

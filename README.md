@@ -10,7 +10,7 @@ Paste a link, get the video. A small Windows app that puts a plain, fast screen 
 - A cut-out part, with progress. From YouTube, when it is quicker, the whole video is downloaded and the part cut on the PC (measured: 48 s instead of nearly three minutes for five minutes of 720p).
 - File types: MP4 that plays everywhere, the smallest file (WebM, with the AV1 or VP9 picture), or as the site has it. Video files carry their title, channel, date and chapters, and an MP4 its cover picture.
 - Pause, resume and cancel on each row, "Try all again" when several did not work, how many at once and a speed limit in Settings.
-- Sign-in from a browser or a cookies file, used only when a site asks for one.
+- Sign in with Chrome, Edge or Brave once per site, in a window of The Grabber's own (your own browser profile is not read), or use Firefox's sign-in or a cookies file. Used only when a site asks for one.
 - Undo (Ctrl+Z) for a cleared link, a row removed from the list, or a canceled download.
 - On a PC that has none of them, it fetches yt-dlp, ffmpeg and deno itself, and keeps its own copies current (yt-dlp and deno daily, ffmpeg monthly). A download or read that fails in a way a newer yt-dlp might fix updates it and tries once more by itself.
 - Opens in about 0.2 s and holds about 16 to 26 MB.
@@ -24,6 +24,7 @@ Built with C# and Avalonia 12 on .NET 10, compiled to one native exe.
 | The installed app | `%LOCALAPPDATA%\TheGrabberApp` |
 | The engine (yt-dlp, deno, ffmpeg) | `%LOCALAPPDATA%\TheGrabber\bin` |
 | The list and settings | `%LOCALAPPDATA%\TheGrabber\state.json` |
+| Sites signed in to, a browser profile each | `%LOCALAPPDATA%\TheGrabber\signin` |
 | Which videos of each list were taken | `%LOCALAPPDATA%\TheGrabber\lists` |
 
 Uninstalling (Windows Settings, Apps) removes all of them. What was downloaded stays where it was saved.

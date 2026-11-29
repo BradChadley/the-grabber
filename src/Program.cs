@@ -71,6 +71,7 @@ internal static partial class Native
     [LibraryImport("user32.dll", EntryPoint = "SystemParametersInfoW")] [return: MarshalAs(UnmanagedType.Bool)]
     private static partial bool SystemParametersInfo(uint action, uint param, out int value, uint flags);
 
+    public static void BringUp(nint window) { if (IsIconic(window)) ShowWindow(window, 9); SetForegroundWindow(window); }
     public static void ShowExisting(string title)
     {
         nint window = FindWindow(null, title);

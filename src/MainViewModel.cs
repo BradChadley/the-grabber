@@ -40,6 +40,8 @@ public sealed class MainViewModel : Observable
         followTimer.Tick += (_, _) => FollowDue();
         subs = saved.Subs; sponsors = saved.Sponsors;
         Engine.SignIn = saved.SignIn;
+        saved.SignIns.RemoveAll(s => !OwnBrowser.Is(s.Browser) || s.Site.Length == 0);
+        KnowSignIns(); SignInList();
         Engine.RateLimit = saved.RateLimit;
         // Made stopped: each runs only while it has something to do, so an idle window does no work at all.
         clock = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(250) };
@@ -78,7 +80,7 @@ public sealed class MainViewModel : Observable
         {
             if (!Set(ref linkText, value ?? "")) return;
             Raise(nameof(HasText));
-            needsSignIn = false; CanSignIn = CanRetry = false;
+            needsSignIn = false; CanSignIn = CanRetry = CanOpen = Signing = false; opened = null; justSigned = null;
             fromBrowser = null;   // whatever is typed or pasted is the user's own (FromBrowser marks its link after this)
             readAgain = null;   // new text, new read: it may have its own one more try
             // New text in the box: the link that was cleared before it is no longer something to bring back.
@@ -268,7 +270,7 @@ public sealed class MainViewModel : Observable
     {
         typing.Stop(); Drop();
         if (linkText.Length > 0) { linkText = ""; Raise(nameof(LinkText)); Raise(nameof(HasText)); }
-        IsReading = HasError = CanGet = CanRetry = CanSignIn = needsSignIn = false;
+        IsReading = HasError = CanGet = CanRetry = CanSignIn = CanOpen = Signing = needsSignIn = false; opened = null; justSigned = null;
         HasLink = false;
     }
 
@@ -285,12 +287,14 @@ public sealed class MainViewModel : Observable
         // A read of the app's own that is under way gives way to this one; the user's own is already what was asked for.
         if (Links(linkText).Length == 0 || (reading is not null && reading != quietRead)) return false;
         fromBrowser = null; readAgain = null; waits = 0;
-        CanRetry = CanSignIn = CanGet = HasError = false; IsReading = Links(linkText).Length == 1;
+        CanRetry = CanSignIn = CanOpen = CanGet = HasError = false; IsReading = Links(linkText).Length == 1;
         ReadLink();
         return true;
     }
 
     private bool needsSignIn;
+    /// <summary>The sign-in the read under way goes with, "" while it is read signed out.</summary>
+    private string readingWith = "";
     /// <summary>What the source looked like before the last try; null until it has been looked at.</summary>
     private string? lastStamp;
     /// <summary>Another sign-in was chosen, and what waits has not been tried with it yet.</summary>
@@ -332,7 +336,7 @@ public sealed class MainViewModel : Observable
     public void Returned() { if (!signInTimer.IsEnabled) return; waits = 0; SignInTick(); }
     private void WaitForSignIn(string? asItWas = null)
     {
-        if (Demo.On || closing || Engine.SignIn.Length == 0 || signInTimer.IsEnabled) return;
+        if (Demo.On || closing || Engine.SignIn.Length == 0 || OwnBrowser.Is(Engine.SignIn) || signInTimer.IsEnabled) return;
         lastStamp = asItWas; lastTry = Environment.TickCount64; waits = 0;
         signInTimer.Start(); SignInTick();   // at once, so the first look is of the files as they were when it failed
     }
@@ -371,9 +375,10 @@ public sealed class MainViewModel : Observable
         // "reading" names the one read that may show itself. Any newer text, or a newer read, takes the name away.
         var cts = reading = new CancellationTokenSource();
         quietRead = quiet ? cts : null;
+        readingWith = "";
         int round = signInRound;
         needsSignIn = false;
-        if (!quiet) { IsReading = true; CanRetry = CanSignIn = false; }
+        if (!quiet) { IsReading = true; CanRetry = CanSignIn = CanOpen = false; }
         VideoInfo? read = null; Bitmap? picture = null;
         Task<string?>? before = null;   // how the sign-in looked as the try with it began: a change while it runs is a change
         try
@@ -382,12 +387,18 @@ public sealed class MainViewModel : Observable
             // The sign-in is used only when a site asks for one, never by default: everything else is read signed out.
             catch (EngineException e) when (Engine.SignIn.Length > 0 && Engine.WantsSignIn(e.Raw) && reading == cts && links[0] == fromBrowser)
             {
-                throw new EngineException("This link came from the browser, so it was read without your sign-in. Try again reads it signed in.", e.Raw);
+                throw new EngineException(Engine.CanSign(links[0]) ? "This link came from the browser, so it was read without your sign-in. Try again reads it signed in." : e.Message, e.Raw);
             }
-            catch (EngineException e) when (Engine.SignIn.Length > 0 && Engine.WantsSignIn(e.Raw) && reading == cts)
+            catch (EngineException e) when (Engine.CanSign(links[0]) && Engine.WantsSignIn(e.Raw) && reading == cts)
             {
+                string source = readingWith = Engine.SignIn;
                 before = Task.Run(SignInSource.Stamp);
-                read = await Engine.ProbeAsync(links[0], cts.Token, signIn: true);
+                // Seen before the try, so a change during it counts. A share that does not answer is not waited for long.
+                await Task.WhenAny(before, Task.Delay(1000, cts.Token));
+                cts.Token.ThrowIfCancellationRequested();
+                if (!before.IsCompletedSuccessfully) before = null;
+                if (round != signInRound) throw new EngineException(Engine.OtherSignIn, e.Raw);   // it is read again with the new one
+                read = await Engine.ProbeAsync(links[0], cts.Token, signIn: true, with: source);
             }
             // The picture is worth a short wait so the card arrives whole, but never holds it up for long.
             if (read.ThumbUrl.Length > 0 && reading == cts)
@@ -412,6 +423,7 @@ public sealed class MainViewModel : Observable
             if (read.IsPlaylist && read.ListId is { } list) { var r = read; r.Taken = await Task.Run(() => Lists.Taken(list)); }
             if (reading != cts) throw new OperationCanceledException();
             Show(read, picture);
+            if (read.SignIn) Prove(read.SignSource, OwnBrowser.Site(links[0]));
         }
         catch (OperationCanceledException) { Engine.TryDelete(read?.InfoFile); picture?.Dispose(); }
         catch (EngineException e)
@@ -423,12 +435,13 @@ public sealed class MainViewModel : Observable
                 // A link the browser sent waits for a press; the user's own is read again when the sign-in changes.
                 CanSignIn = Engine.WantsSignIn(e.Raw) || Engine.CookieTrouble(e.Raw);
                 needsSignIn = CanSignIn && links[0] != fromBrowser;
+                if (CanSignIn) Offer(e, links[0]);
                 if (needsSignIn)
                 {
                     // Only here is it known that the app will try again, so only here is it said.
-                    if (Engine.SignIn.Length > 0 && !SignInSource.LockedAway) Error = e.Message + ByItself;
-                    WaitForSignIn(before is { IsCompletedSuccessfully: true } && round == signInRound ? before.Result : null);
-                    if (round != signInRound) sourceChanged = true;   // another was chosen while it was being read
+                    if (Engine.SignIn.Length > 0 && !OwnBrowser.Is(Engine.SignIn)) Error = e.Message + ByItself;
+                    WaitForSignIn(before is { IsCompletedSuccessfully: true } && round == signInRound ? before.Result : "");   // not known: one more try, a little later
+                    if (round != signInRound && Engine.CanSign(links[0])) { sourceChanged = true; signInTimer.Start(); SignInTick(); }   // another was chosen while it was being read
                 }
             }
         }
@@ -480,7 +493,7 @@ public sealed class MainViewModel : Observable
         return true;
     }
 
-    private void Fail(string message, bool canGet = false) { IsReading = false; Error = message; CanGet = canGet; CanRetry = !canGet; CanSignIn = false; HasError = true; }
+    private void Fail(string message, bool canGet = false) { IsReading = false; Error = message; CanGet = canGet; CanRetry = !canGet; CanSignIn = CanOpen = false; HasError = true; }
 
     /// <summary>Fetches whichever part of the engine is missing, then reads the link that was waiting.</summary>
     public async Task GetEngine()
@@ -509,6 +522,7 @@ public sealed class MainViewModel : Observable
     internal void Show(VideoInfo read, Bitmap? picture)
     {
         info = read;
+        Raise(nameof(SignedText));
         Title = read.Title; Thumb = picture; thumbGiven = false;
         Length = read.Batch is null && !read.IsPlaylist && read.Duration > 0 ? Words.Clock(read.Duration) : "";
         var heights = read.Video.Select(v => v.Height).Distinct().OrderByDescending(h => h).ToList();
@@ -559,7 +573,7 @@ public sealed class MainViewModel : Observable
             ?? Choices[0];
         pick.IsOn = true;
         Raise(nameof(TypeText)); Raise(nameof(ShowQuality)); Raise(nameof(CardDir)); Sizes();
-        IsReading = false; HasError = CanRetry = CanSignIn = false; HasInfo = true; HasLink = true;
+        IsReading = false; HasError = CanRetry = CanSignIn = CanOpen = Signing = false; HasInfo = true; HasLink = true;
     }
 
     // ---- picking videos of a playlist ---------------------------------------------------------------------------
@@ -847,7 +861,7 @@ public sealed class MainViewModel : Observable
     private async Task Run(DownloadItem item)
     {
         working.Add(item);
-        item.StopFor = null; item.ResetProgress(); item.WaitNote = null; item.SignInFailed = false; item.SignInRound = signInRound;
+        item.StopFor = null; item.ResetProgress(); item.WaitNote = null; item.SignInFailed = false; item.SignInRound = signInRound; item.SignSource = item.Req.SignIn ? Engine.SignIn : "";
         item.State = ItemState.Running;
         // A part the engine fetches through ffmpeg reports only through ffmpeg's own lines.
         bool part = item.Req.IsPart && !item.Req.Whole;
@@ -875,9 +889,18 @@ public sealed class MainViewModel : Observable
             while (item.StopFor is null && !item.Gone)
             {
                 string? said = null, cookies = null;
+                string source = Engine.SignIn;
+                item.SignSource = item.Req.SignIn ? source : "";
+                if (item.Req.SignIn) { await Engine.SignInReady(source, item.Req.Url); if (item.StopFor is not null || item.Gone || closing) break; }
                 try
                 {
-                    using var p = Engine.Start(Engine.DownloadArgs(item.Req, stage, useInfo, out cookies));
+                    // Off the window's thread when a sign-in goes along: a cookies file can be on a share that is gone.
+                    List<string> args;
+                    if (item.Req.SignIn) (args, cookies) = await Task.Run(() => (Engine.DownloadArgs(item.Req, stage, useInfo, source, out string? c), c));
+                    else args = Engine.DownloadArgs(item.Req, stage, useInfo, source, out cookies);
+                    if (item.StopFor is not null || item.Gone || closing) break;
+                    using var p = Engine.Start(args);
+                    Engine.Using(cookies, p);
                     item.Proc = p;
                     try
                     {
@@ -899,7 +922,7 @@ public sealed class MainViewModel : Observable
                     }
                     finally { item.Proc = null; Engine.Kill(p); }
                 }
-                finally { Engine.TryDelete(cookies); }
+                finally { Engine.Done(cookies); }
                 // What this try finished, by id, goes into the working folder: a later try (after a pause) starts its
                 // own count, and these files are still there to be delivered.
                 error ??= said;   // the first reason is the useful one
@@ -911,7 +934,7 @@ public sealed class MainViewModel : Observable
                     item.Req.Subs = false; item.Label += " · no subtitles"; error = null; item.ResetProgress(); continue;
                 }
                 // A link queued unread can turn out to want a sign-in; with one chosen in Settings, it gets one more try with it.
-                if (!item.Req.SignIn && Engine.SignIn.Length > 0 && Engine.WantsSignIn(said)) { item.Req.SignIn = true; useInfo = false; error = null; item.ResetProgress(); continue; }
+                if (!item.Req.SignIn && Engine.CanSign(item.Req.Url) && Engine.WantsSignIn(said)) { item.Req.SignIn = true; useInfo = false; error = null; item.ResetProgress(); continue; }
                 // Saved link details go stale (addresses inside them expire). Only then is a fresh read worth one more try;
                 // a full drive or a failed conversion would just fail the same way twice.
                 if (!useInfo || !Engine.LooksStale(said)) break;
@@ -995,12 +1018,7 @@ public sealed class MainViewModel : Observable
         {
             error = e is System.ComponentModel.Win32Exception ? (cutting ? "ffmpeg would not start." : "The download engine would not start.") : "Could not write to " + item.Req.Dir;
         }
-        finally
-        {
-            // Why a sign-in could not be had is looked up while the row still counts as running, so nothing else can start it.
-            if (Engine.SignIn.Length > 0 && (Engine.WantsSignIn(error) || Engine.CookieTrouble(error)) && !closing) await SignInSource.LookAsync();
-            working.Remove(item); item.IdsPath = null;
-        }
+        finally { working.Remove(item); item.IdsPath = null; }
 
         // Canceled: it rests, paused, with its working folder as it is, so Undo can bring it back and Resume can carry
         // on. The folder goes only when the cancel can no longer be undone.
@@ -1192,7 +1210,7 @@ public sealed class MainViewModel : Observable
     public void OpenPage(DownloadItem item)
     {
         if (Links(item.Req.Url) is not [{ } page]) return;
-        try { Process.Start(new ProcessStartInfo(page) { UseShellExecute = true })?.Dispose(); }
+        try { Engine.StartQuiet(new ProcessStartInfo(page) { UseShellExecute = true })?.Dispose(); }
         catch (Exception e) when (e is System.ComponentModel.Win32Exception or IOException) { }
     }
     /// <summary>The row's link goes back into the box to be read and taken again.</summary>
@@ -1409,9 +1427,9 @@ public sealed class MainViewModel : Observable
         if (string.IsNullOrEmpty(path)) return;
         try
         {
-            if (select && File.Exists(path)) Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{path}\""))?.Dispose();
-            else if (File.Exists(path) || Directory.Exists(path)) Process.Start(new ProcessStartInfo(path) { UseShellExecute = true })?.Dispose();
-            else if (Path.GetDirectoryName(path) is { } dir && Directory.Exists(dir)) Process.Start(new ProcessStartInfo(dir) { UseShellExecute = true })?.Dispose();
+            if (select && File.Exists(path)) Engine.StartQuiet(new ProcessStartInfo("explorer.exe", $"/select,\"{path}\""))?.Dispose();
+            else if (File.Exists(path) || Directory.Exists(path)) Engine.StartQuiet(new ProcessStartInfo(path) { UseShellExecute = true })?.Dispose();
+            else if (Path.GetDirectoryName(path) is { } dir && Directory.Exists(dir)) Engine.StartQuiet(new ProcessStartInfo(dir) { UseShellExecute = true })?.Dispose();
         }
         catch (Exception e) when (e is System.ComponentModel.Win32Exception or IOException) { }
     }
@@ -1443,6 +1461,20 @@ public sealed class MainViewModel : Observable
         });
     }
 
+    internal System.Diagnostics.Process? OpenedForCheck => opened?.Window;
+    internal void DemoSignIn(string state)
+    {
+        Engine.SignIn = "chrome"; Raise(nameof(SignInText));
+        if (state == "signins")
+        {
+            saved.SignIns.Clear();
+            foreach (string site in (string[])["reddit.com", "youtube.com"]) saved.SignIns.Add(new SignedIn { Site = site, Browser = "chrome", When = DateTimeOffset.UtcNow.ToUnixTimeSeconds(), Proven = true });
+            SignInList(); return;
+        }
+        LinkText = "https://www.reddit.com/r/woodworking/comments/1abc"; IsReading = false;
+        if (state == "signing") { SigningText = "Sign in to Reddit in the Chrome window, then close it."; Signing = true; return; }
+        Fail(""); CanSignIn = true; justSigned = state == "again" ? "reddit.com" : null; Offer(new EngineException(""), linkText);
+    }
     internal void DemoEngine() { EngineText = "yt-dlp 2026.11.23, the newest"; HelpersText = "deno 2.9.8 · ffmpeg 9.0.2 (yours)"; }
 
     /// <summary>Made-up waiting rows, a long list, follows: for pictures of the app.</summary>
@@ -1666,18 +1698,197 @@ public sealed class MainViewModel : Observable
     public void SetRate(string value) { Engine.RateLimit = saved.RateLimit = value; Raise(nameof(RateText)); SaveSoon(); }
 
     public string SignInText => Engine.SignInName;
-    public static readonly string[] SignInOptions = ["Off", "Firefox", "Chrome", "Edge", "Brave", "A cookies file"];
+    /// <summary>Only browsers that are on the PC are offered.</summary>
+    public static (string Text, string Value)[] SignInOptions => [
+        .. ((string[])["chrome", "edge", "brave"]).Where(OwnBrowser.Has).Select(b => (OwnBrowser.Named(b), b)),
+        .. SignInSource.HasFirefox ? new[] { ("Firefox, the one you use", "firefox") } : [], ("A cookies file", "file:"), ("Off", "")];
     /// <summary>Where a sign-in comes from when a site asks for one: "" for none, a browser's name, or "file:" and a path.</summary>
     public void SetSignIn(string source)
     {
         Engine.SignIn = saved.SignIn = source;
         Raise(nameof(SignInText)); SaveSoon();
-        signInRound++; SignInSource.Unknown();
+        signInRound++;
+        SignInList();
+        // The offer in view is the new choice's. (What it cannot sign in to yet is not tried for nothing.)
+        if (CanSignIn && Links(linkText) is [{ } shown])
+        {
+            if (source.Length == 0 || OwnBrowser.Is(source)) Error = WantsText(shown);
+            SetOffer(shown);
+        }
+        if (OwnBrowser.Is(source) && !(needsSignIn && Links(linkText) is [{ } one] && Engine.CanSign(one)) && !Items.Any(i => Waits(i) && Engine.CanSign(i.Req.Url))) { StopWaiting(); return; }
         if (source.Length == 0) { StopWaiting(); return; }
         // Whatever was waiting for a sign-in has a new one to try (after the try under way, if there is one).
         if (Demo.On || closing || !(needsSignIn || Trying || Items.Any(Waits))) return;
         waits = 0; sourceChanged = true; lastStamp = null;
         signInTimer.Start(); SignInTick();
+    }
+
+    // ---- signing in with a browser of the app's own ----------------------------------------------------------------
+
+    private bool canOpen, signing;
+    /// <summary>"Sign in with Chrome" is offered under the reason.</summary>
+    public bool CanOpen { get => canOpen; private set => Set(ref canOpen, value); }
+    /// <summary>The sign-in window is open and the link in the box waits for it to be closed.</summary>
+    public bool Signing { get => signing; private set => Set(ref signing, value); }
+    private string signWord = ""; public string SignWord { get => signWord; private set => Set(ref signWord, value); }
+    private string signingText = ""; public string SigningText { get => signingText; private set => Set(ref signingText, value); }
+    /// <summary>Beside the card's details when the link was read signed in.</summary>
+    public string SignedText => info is { SignIn: true } ? "  ·  signed in" : "";
+    /// <summary>The window the link in the box waits for.</summary>
+    private SigningIn? opened;
+    /// <summary>The site whose sign-in window was just closed: if it still wants one, the sign-in did not last.</summary>
+    private string? justSigned;
+
+    private static string? OfferedBrowser => OwnBrowser.Is(Engine.SignIn) ? OwnBrowser.Has(Engine.SignIn) ? Engine.SignIn : null : Engine.SignIn.Length == 0 ? OwnBrowser.Usual() : null;
+    private static string WantsText(string link) => OwnBrowser.SiteName(OwnBrowser.Site(link)) + " wants you signed in for this one.";
+
+    /// <summary>The words and the button for a link that could not be read for want of a sign-in.</summary>
+    private void Offer(EngineException e, string link)
+    {
+        SetOffer(link);
+        if (!CanOpen || e is SignInTrouble || links0IsBrowsers(link)) return;
+        bool again = justSigned == OwnBrowser.Site(link);
+        Error = again ? $"{OwnBrowser.SiteName(OwnBrowser.Site(link))} still wants a sign-in. If you did sign in, tick “keep me signed in” there this time." : WantsText(link);
+        if (again) SignWord = "Sign in again";
+        // A link the browser sent, on a site already signed in to: a press of Try again is all it takes.
+        bool links0IsBrowsers(string l) => l == fromBrowser && Engine.CanSign(l);
+    }
+    private void SetOffer(string link)
+    {
+        string? browser = OfferedBrowser;
+        CanOpen = browser is not null && OwnBrowser.Site(link).Length > 0;
+        if (browser is not null) SignWord = "Sign in with " + OwnBrowser.Named(browser);
+    }
+
+    /// <summary>A sign-in under way: its window, from the press to the close. There is never more than one for a site.</summary>
+    private sealed class SigningIn { public string Browser = "", Site = ""; public System.Diagnostics.Process? Window; public bool Canceled, Known; }
+    private readonly List<SigningIn> signings = [];
+    private SignedIn? Kept(string browser, string site) => saved.SignIns.FirstOrDefault(s => s.Site == site && s.Browser == browser && !s.Gone);
+
+    /// <summary>"Sign in with Chrome": a window of it opens on the link; once it is closed, the link is read again.</summary>
+    public async void OpenSignIn()
+    {
+        if (Demo.On || closing || Links(linkText) is not [{ } link] || OfferedBrowser is not { } browser) return;
+        string site = OwnBrowser.Site(link);
+        if (site.Length == 0) return;
+        // What the app does here is the user's press, so the link is theirs from now on, whoever sent it.
+        fromBrowser = null; justSigned = null;
+        reading?.Cancel(); reading = null; IsReading = false;
+        if (Engine.SignIn != browser) { Engine.SignIn = saved.SignIn = browser; signInRound++; Raise(nameof(SignInText)); }
+        // Its window is open already: this link waits for that one too.
+        if (signings.FirstOrDefault(s => s.Browser == browser && s.Site == site) is { } under) { under.Canceled = false; Wait(under); ShowSignIn(); return; }
+        var sign = new SigningIn { Browser = browser, Site = site, Known = Kept(browser, site) is not null };
+        signings.Add(sign); Wait(sign);
+        string? trouble = null;
+        try
+        {
+            // One forgotten before and still to be removed goes first: it must never come back to life.
+            if (saved.SignIns.FirstOrDefault(s => s.Site == site && s.Browser == browser && s.Gone) is { } last)
+            {
+                if (!await RemoveProfile(last)) throw new SignInTrouble("The sign-in you had there could not be removed yet. Try again in a moment.");
+                saved.SignIns.Remove(last);
+            }
+            // On the list, and the list on the disk, before there is anything to forget.
+            if (!sign.Known)
+            {
+                var fresh = new SignedIn { Site = site, Browser = browser, When = DateTimeOffset.UtcNow.ToUnixTimeSeconds() };
+                saved.SignIns.Add(fresh);
+                if (!SaveNow()) { saved.SignIns.Remove(fresh); throw new SignInTrouble("The Grabber could not save its list, so nothing was opened."); }
+                KnowSignIns(); SignInList();
+            }
+            sign.Window = await OwnBrowser.OpenWindowAsync(browser, site, link);
+            if (sign.Canceled) await OwnBrowser.EndAsync(sign.Window, !sign.Known);
+            await sign.Window.WaitForExitAsync();
+        }
+        catch (EngineException e) { trouble = e.Message; }
+        // Whatever goes wrong with a window, it must not take the app down.
+        catch (Exception) { if (sign.Window is null) trouble = OwnBrowser.Named(browser) + " would not open."; }
+        // What was read of the site before is not what is there now.
+        OwnBrowser.Stale(browser, site);
+        bool shown = opened == sign;
+        signings.Remove(sign); if (shown) opened = null;
+        sign.Window?.Dispose();
+        if (closing) return;
+        if (!sign.Known && (sign.Canceled || trouble is not null)) await ForgetSite(Kept(browser, site));
+        if (trouble is not null) { if (shown) { ShowWants(); if (HasError) Error = trouble; } return; }
+        if (sign.Canceled) return;
+        if (Kept(browser, site) is not { } kept) { if (shown) ShowWants(); return; }   // forgotten meanwhile
+        kept.When = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        SignInList(); SaveSoon();
+        if (Engine.SignIn != browser) { if (shown) ShowWants(); return; }   // another way was chosen meanwhile
+        foreach (var item in Items.Where(i => Waits(i) && OwnBrowser.Site(i.Req.Url) == site).ToArray()) { item.SignInFailed = false; item.Error = null; item.Req.Retried = false; item.State = ItemState.Queued; }
+        Pump(); SaveSoon();
+        if (!shown || !Signing) return;
+        Signing = false; justSigned = site; IsReading = true;
+        ReadLink();
+    }
+    /// <summary>The link in the box waits for this window to be closed.</summary>
+    private void Wait(SigningIn sign)
+    {
+        opened = sign;
+        SigningText = $"Sign in to {OwnBrowser.SiteName(sign.Site)} in the {OwnBrowser.Named(sign.Browser)} window, then close it.";
+        HasError = CanRetry = CanSignIn = CanOpen = needsSignIn = false; Signing = true;
+    }
+    /// <summary>The link in the box is back at wanting a sign-in, with what can be done about it.</summary>
+    private void ShowWants()
+    {
+        Signing = IsReading = false;
+        if (Links(linkText) is not [{ } link]) return;
+        Error = WantsText(link); HasError = CanRetry = CanSignIn = true; needsSignIn = true; SetOffer(link);
+    }
+    public void ShowSignIn() { if (opened?.Window is { } p) OwnBrowser.Show(p); }
+    /// <summary>"Cancel": the window is asked to close, and the link is back where it was. A site that was never signed in to is forgotten again.</summary>
+    public void CancelSignIn()
+    {
+        if (opened is { } sign) { opened = null; sign.Canceled = true; if (sign.Window is { } p) _ = OwnBrowser.EndAsync(p, !sign.Known); }
+        ShowWants();
+    }
+
+    private void KnowSignIns() { lock (OwnBrowser.Known) { OwnBrowser.Known.Clear(); foreach (var s in saved.SignIns) if (!s.Gone) OwnBrowser.Known.Add(s.Browser + "|" + s.Site); } }
+    /// <summary>A link was read with the site's sign-in: it works.</summary>
+    private void Prove(string source, string site)
+    {
+        if (Kept(source, site) is not { Proven: false } found) return;
+        found.Proven = true; SignInList(); SaveSoon();
+    }
+
+    /// <summary>The rows under "Sign in with" in Settings.</summary>
+    public ObservableCollection<SignedInRow> SignInRows { get; } = [];
+    public void SignInList()
+    {
+        SignInRows.Clear();
+        foreach (var s in saved.SignIns.OrderBy(s => OwnBrowser.SiteName(s.Site), StringComparer.OrdinalIgnoreCase))
+            SignInRows.Add(new SignedInRow { Of = s, Name = OwnBrowser.SiteName(s.Site), Detail = string.Join(" · ", new[] { s.Gone ? "Not used any more, to be removed" : s.Proven ? "Signed in" : "Not used yet", s.Browser == Engine.SignIn ? "" : OwnBrowser.Named(s.Browser), Words.Day(DateTimeOffset.FromUnixTimeSeconds(s.When).LocalDateTime) }.Where(t => t.Length > 0)) });
+    }
+    /// <summary>"Forget": the site's sign-in, and everything the browser kept for it here, is removed, and whatever was using it is stopped.</summary>
+    public async Task ForgetSite(SignedIn? site)
+    {
+        if (site is null || !saved.SignIns.Contains(site)) return;
+        // Out of use first, and that on the disk, whatever becomes of the folder: it is removed at the next start if not now.
+        bool before = site.Gone;
+        site.Gone = true; KnowSignIns(); SaveNow();
+        bool Of(string url) => OwnBrowser.Site(url) == site.Site;
+        // A download that runs with it stops, paused, and its copy of the sign-in goes with it.
+        var with = working.Where(i => i.SignSource == site.Browser && Of(i.Req.Url)).ToArray();
+        foreach (var item in with) { item.StopFor ??= ItemState.Paused; Engine.Kill(item.Proc); }
+        for (int go = 0; go < 300 && with.Any(working.Contains); go++) await Task.Delay(50);
+        if (reading is not null && readingWith == site.Browser && Links(linkText) is [{ } link] && Of(link)) { reading.Cancel(); reading = null; ShowWants(); }
+        // Whatever uses it is stopped first, whether or not its folder can then be removed. (One left over from an earlier
+        // start may have left a copy nobody knows the owner of: it stays on the list until there is none at all.)
+        bool stopped = await Engine.NoCopiesLeft(site.Browser, site.Site) && !with.Any(working.Contains) && !(before && Engine.AnyCopies);
+        bool gone = await RemoveProfile(site) && stopped;
+        if (gone) saved.SignIns.Remove(site);
+        SignInList(); SaveSoon();
+    }
+    private static async Task<bool> RemoveProfile(SignedIn site)
+    {
+        try { return await OwnBrowser.ForgetAsync(site.Browser, site.Site); }
+        catch (Exception e) when (e is EngineException or IOException or UnauthorizedAccessException or ArgumentException) { return false; }
+    }
+    /// <summary>A while after start: folders of forgotten sites that could not be removed at the time.</summary>
+    public async void ForgetLeft()
+    {
+        foreach (var s in saved.SignIns.Where(s => s.Gone).ToArray()) if (await RemoveProfile(s) && !Engine.AnyCopies && !closing) { saved.SignIns.Remove(s); SignInList(); SaveSoon(); }
     }
 
     // ---- already grabbed ------------------------------------------------------------------------------------------
@@ -1819,7 +2030,7 @@ public sealed class MainViewModel : Observable
                     limit.CancelAfter(TimeSpan.FromMinutes(3));
                     try { read = await Engine.ProbeAsync(f.Url, limit.Token); }
                     // A private list read signed in when it was followed is read signed in again.
-                    catch (EngineException e) when (Engine.SignIn.Length > 0 && Engine.WantsSignIn(e.Raw)) { read = await Engine.ProbeAsync(f.Url, limit.Token, signIn: true); }
+                    catch (EngineException e) when (Engine.CanSign(f.Url) && Engine.WantsSignIn(e.Raw)) { read = await Engine.ProbeAsync(f.Url, limit.Token, signIn: true); }
                 }
                 catch (EngineException e) { f.Problem = "could not be read: " + e.Message; f.Checked = now - 23 * 3600; continue; }   // tried again in an hour
                 catch (OperationCanceledException) when (!cts.IsCancellationRequested) { f.Problem = "did not answer in time"; f.Checked = now - 23 * 3600; continue; }
