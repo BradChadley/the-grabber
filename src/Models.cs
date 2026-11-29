@@ -56,6 +56,8 @@ public sealed class DownloadItem : Observable
     public bool NeedsTitle;
     /// <summary>Canceled or removed: out of the queue and out of the saved list at once, even while its row folds away.</summary>
     public bool Gone;
+    /// <summary>For a followed list's row taken off before its videos came: how often each had been asked for, for Undo.</summary>
+    public Dictionary<string, int>? Asked;
     /// <summary>Counts the times the row has been taken off or put back, so a fold that was undone does not remove it.</summary>
     public int Leaving;
     /// <summary>The removal can no longer be undone: what the download had half-made is to be deleted.</summary>
@@ -485,6 +487,22 @@ public static class Lists
                 string file = FileFor(listId);
                 if (!System.IO.File.Exists(file)) fresh.Insert(0, "# " + listId);
                 System.IO.File.AppendAllLines(file, fresh);
+                return true;
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return false; }
+    }
+
+    /// <summary>A list's memory made anew with just these ids, in one step. False when it could not be written.</summary>
+    public static bool Replace(string listId, IEnumerable<string> ids)
+    {
+        if (Store.Off) return true;
+        lock (one)
+            try
+            {
+                Directory.CreateDirectory(Dir);
+                string file = FileFor(listId), part = file + ".part";
+                System.IO.File.WriteAllLines(part, ids.Where(id => id.Length > 0).Distinct().Prepend("# " + listId));
+                System.IO.File.Move(part, file, true);
                 return true;
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return false; }
