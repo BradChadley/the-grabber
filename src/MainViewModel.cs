@@ -261,7 +261,7 @@ public sealed class MainViewModel : Observable
     {
         string had = linkText.Trim();
         Reset();
-        if (had.Length > 0) Push(new Undone { Text = had, Note = "Cleared the link" });
+        if (had.Length > 0) Push(new Undone { Text = had, Browser = fromBrowser == had, Note = "Cleared the link" });
     }
 
     private void Reset()
@@ -280,46 +280,73 @@ public sealed class MainViewModel : Observable
     /// <summary>It is for want of a sign-in: "Change sign-in" is offered too.</summary>
     public bool CanSignIn { get => canSignIn; private set => Set(ref canSignIn, value); }
     /// <summary>"Try again": the link in the box is read once more. Pressed by hand, it may be read signed in even if the browser sent it.</summary>
-    public void Retry()
+    public bool Retry()
     {
-        if (Links(linkText).Length == 0 || reading is not null) return;
+        // A read of the app's own that is under way gives way to this one; the user's own is already what was asked for.
+        if (Links(linkText).Length == 0 || (reading is not null && reading != quietRead)) return false;
         fromBrowser = null; readAgain = null; waits = 0;
         CanRetry = CanSignIn = CanGet = HasError = false; IsReading = Links(linkText).Length == 1;
         ReadLink();
+        return true;
     }
 
     private bool needsSignIn;
-    private string lastStamp = "";
+    /// <summary>What the source looked like before the last try; null until it has been looked at.</summary>
+    private string? lastStamp;
+    /// <summary>Another sign-in was chosen, and what waits has not been tried with it yet.</summary>
+    private bool sourceChanged;
+    /// <summary>Counts the choices, so a look or a try begun with an earlier one is known for what it is.</summary>
+    private int signInRound;
+    /// <summary>The read that is the app's own try, while it runs.</summary>
+    private CancellationTokenSource? quietRead;
+    private static bool Waits(DownloadItem i) => i.SignInFailed && !i.Gone && i.State == ItemState.Failed;
+    private bool Rereading => reading is not null && reading == quietRead;
+    private bool Trying => Rereading || Items.Any(i => i.SignInTry && !i.Gone && i.State is (ItemState.Queued or ItemState.Running));
     private long lastTry;
     private int waits;
     private readonly DispatcherTimer signInTimer;
     /// <summary>While something waits on a sign-in: every few seconds its source's dates are looked at, nothing more.</summary>
     private async void SignInTick()
     {
-        if (closing || !(needsSignIn || Items.Any(i => i.SignInFailed && !i.Gone))) { signInTimer.Stop(); return; }
-        if (stamping) return;
-        stamping = true;
-        string now;
-        try { now = await Task.Run(SignInSource.Stamp); } finally { stamping = false; }
+        // While a try runs the watch goes on, so the waits keep growing and a change meanwhile is seen after it.
+        if (closing || Engine.SignIn.Length == 0 || !(needsSignIn || Trying || Items.Any(Waits))) { StopWaiting(); return; }
+        // (A look at an earlier choice, stuck on a share that is gone, does not hold this one up.)
+        int round = signInRound; string? now;
+        if (stamping == round || Rereading || !(needsSignIn || Items.Any(Waits))) return;
+        stamping = round;
+        try { now = await Task.Run(SignInSource.Stamp); }
+        catch (Exception) { now = ""; }   // whatever a folder or file throws, the watch is not worth a crash
+        finally { if (stamping == round) stamping = -1; }
+        // What was found belongs to the choice it was looked up for.
+        if (closing || round != signInRound || Rereading || !(needsSignIn || Items.Any(Waits))) return;
+        if (sourceChanged) { SignInChanged(now); return; }
+        if (now is null) { StopWaiting(); return; }   // nothing will change by itself: picking another sign-in starts the watch again
+        if (lastStamp is null) { lastStamp = now; return; }   // "" too: a folder that can be looked at again is a change
         // A browser in use writes to its files all the time, so each try that changes nothing doubles the wait for the
         // next (8 seconds, up to 4 minutes). Coming back to the window starts over.
-        if (closing || now.Length == 0 || now == lastStamp || Environment.TickCount64 - lastTry < 8000L << Math.Min(waits, 5)) return;
+        if (now.Length == 0 || now == lastStamp || Environment.TickCount64 - lastTry < 8000L << Math.Min(waits, 5)) return;
         SignInChanged(now);
     }
-    private bool stamping;
+    private int stamping = -1;
     /// <summary>The window came to the front, perhaps from signing in somewhere: what waits on it is looked at now.</summary>
     public void Returned() { if (!signInTimer.IsEnabled) return; waits = 0; SignInTick(); }
-    private void WaitForSignIn()
+    private void WaitForSignIn(string? asItWas = null)
     {
-        if (Demo.On || closing) return;
-        if (!signInTimer.IsEnabled) { lastStamp = SignInSource.Stamp(); lastTry = Environment.TickCount64; waits = 0; }
-        signInTimer.Start();
+        if (Demo.On || closing || Engine.SignIn.Length == 0 || signInTimer.IsEnabled) return;
+        lastStamp = asItWas; lastTry = Environment.TickCount64; waits = 0;
+        signInTimer.Start(); SignInTick();   // at once, so the first look is of the files as they were when it failed
+    }
+    private const string ByItself = " This tries again by itself.";
+    private void StopWaiting()
+    {
+        signInTimer.Stop(); lastStamp = null; sourceChanged = false;
+        if (Error.EndsWith(ByItself, StringComparison.Ordinal)) Error = Error[..^ByItself.Length];   // it no longer does
     }
     /// <summary>The sign-in changed: the link that waits on one is read again, quietly, and the rows that failed for want of one go again.</summary>
-    private void SignInChanged(string stamp)
+    private void SignInChanged(string? stamp)
     {
-        lastStamp = stamp; lastTry = Environment.TickCount64; waits++;
-        foreach (var item in Items.Where(i => i.SignInFailed && !i.Gone && i.State == ItemState.Failed).ToArray()) { item.SignInFailed = false; item.Error = null; item.Req.Retried = false; item.State = ItemState.Queued; }
+        lastStamp = stamp; lastTry = Environment.TickCount64; waits++; sourceChanged = false;
+        foreach (var item in Items.Where(Waits).ToArray()) { item.SignInFailed = false; item.SignInTry = true; item.Error = null; item.Req.Retried = false; item.State = ItemState.Queued; }
         Pump(); SaveSoon();
         if (needsSignIn && reading is null) ReadLink(quiet: true);
     }
@@ -343,9 +370,12 @@ public sealed class MainViewModel : Observable
         reading?.Cancel();
         // "reading" names the one read that may show itself. Any newer text, or a newer read, takes the name away.
         var cts = reading = new CancellationTokenSource();
+        quietRead = quiet ? cts : null;
+        int round = signInRound;
         needsSignIn = false;
         if (!quiet) { IsReading = true; CanRetry = CanSignIn = false; }
         VideoInfo? read = null; Bitmap? picture = null;
+        Task<string?>? before = null;   // how the sign-in looked as the try with it began: a change while it runs is a change
         try
         {
             try { read = await Engine.ProbeAsync(links[0], cts.Token); }
@@ -356,6 +386,7 @@ public sealed class MainViewModel : Observable
             }
             catch (EngineException e) when (Engine.SignIn.Length > 0 && Engine.WantsSignIn(e.Raw) && reading == cts)
             {
+                before = Task.Run(SignInSource.Stamp);
                 read = await Engine.ProbeAsync(links[0], cts.Token, signIn: true);
             }
             // The picture is worth a short wait so the card arrives whole, but never holds it up for long.
@@ -392,7 +423,13 @@ public sealed class MainViewModel : Observable
                 // A link the browser sent waits for a press; the user's own is read again when the sign-in changes.
                 CanSignIn = Engine.WantsSignIn(e.Raw) || Engine.CookieTrouble(e.Raw);
                 needsSignIn = CanSignIn && links[0] != fromBrowser;
-                if (needsSignIn) WaitForSignIn();
+                if (needsSignIn)
+                {
+                    // Only here is it known that the app will try again, so only here is it said.
+                    if (Engine.SignIn.Length > 0 && !SignInSource.LockedAway) Error = e.Message + ByItself;
+                    WaitForSignIn(before is { IsCompletedSuccessfully: true } && round == signInRound ? before.Result : null);
+                    if (round != signInRound) sourceChanged = true;   // another was chosen while it was being read
+                }
             }
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
@@ -810,7 +847,7 @@ public sealed class MainViewModel : Observable
     private async Task Run(DownloadItem item)
     {
         working.Add(item);
-        item.StopFor = null; item.ResetProgress(); item.WaitNote = null; item.SignInFailed = false;
+        item.StopFor = null; item.ResetProgress(); item.WaitNote = null; item.SignInFailed = false; item.SignInRound = signInRound;
         item.State = ItemState.Running;
         // A part the engine fetches through ffmpeg reports only through ffmpeg's own lines.
         bool part = item.Req.IsPart && !item.Req.Whole;
@@ -958,7 +995,12 @@ public sealed class MainViewModel : Observable
         {
             error = e is System.ComponentModel.Win32Exception ? (cutting ? "ffmpeg would not start." : "The download engine would not start.") : "Could not write to " + item.Req.Dir;
         }
-        finally { working.Remove(item); item.IdsPath = null; }
+        finally
+        {
+            // Why a sign-in could not be had is looked up while the row still counts as running, so nothing else can start it.
+            if (Engine.SignIn.Length > 0 && (Engine.WantsSignIn(error) || Engine.CookieTrouble(error)) && !closing) await SignInSource.LookAsync();
+            working.Remove(item); item.IdsPath = null;
+        }
 
         // Canceled: it rests, paused, with its working folder as it is, so Undo can bring it back and Resume can carry
         // on. The folder goes only when the cancel can no longer be undone.
@@ -981,15 +1023,25 @@ public sealed class MainViewModel : Observable
             item.State = ItemState.Queued;
             _ = UpdateThenRetry();
         }
-        else Fail(item, error);
+        else Failed(item, error);
+        if (item.State != ItemState.Queued) item.SignInTry = false;
         if (closing) return;
-        if (item.SignInFailed && item.State == ItemState.Failed) WaitForSignIn();
         Pump(); SaveSoon();
         Report();
         if (working.Count == 0) FreshenDaily();   // a newer engine that was waiting for a quiet moment has one now
         // One quiet word when the work is all in: said for the last thing to end, not for each of a batch.
         if (working.Count == 0 && !item.Gone && item.State is ItemState.Done or ItemState.Failed && !item.Gone)
             Ended?.Invoke(item.State == ItemState.Done ? "Download finished" : "A download did not work", item.Title);
+    }
+
+    /// <summary>A row that did not work. One that wants a sign-in is told why, and waits for it to change.</summary>
+    private void Failed(DownloadItem item, string? error)
+    {
+        Fail(item, error);
+        if (closing || !Waits(item)) return;
+        item.SignInTry = false;
+        WaitForSignIn();
+        if (item.SignInRound != signInRound) { sourceChanged = true; item.Error = Engine.OtherSignIn; }
     }
 
     private static void Fail(DownloadItem item, string? error)
@@ -1221,7 +1273,7 @@ public sealed class MainViewModel : Observable
     // ---- undo ---------------------------------------------------------------------------------------------------
 
     /// <summary>One thing that can be taken back: a link cleared from the box, or a row taken off the list.</summary>
-    private sealed class Undone { public string? Text; public DownloadItem? Item; public int At; public List<(DownloadItem Item, int At)>? Group; public string Note = ""; public long Born = Environment.TickCount64; }
+    private sealed class Undone { public string? Text; /* the browser sent it: it still may not be read signed in */ public bool Browser; public DownloadItem? Item; public int At; public List<(DownloadItem Item, int At)>? Group; public string Note = ""; public long Born = Environment.TickCount64; }
     private readonly List<Undone> undo = [];
     private bool undoing;
     /// <summary>The entry the line under the link box is about.</summary>
@@ -1258,12 +1310,13 @@ public sealed class MainViewModel : Observable
         if (last.Text is { } text)
         {
             undoing = true;
-            try { LinkText = text; } finally { undoing = false; }
+            try { LinkText = text; if (last.Browser) fromBrowser = text; } finally { undoing = false; }
             return true;
         }
         // A clear-all comes back row by row, the last taken off first, so each finds its old place.
         if (last.Group is { } group) for (int g = group.Count - 1; g >= 0; g--) PutBack(group[g].Item, group[g].At);
         else if (last.Item is { } one) PutBack(one, last.At);
+        if (Items.Any(Waits)) WaitForSignIn();   // a row that was waiting for a sign-in waits again
         Raise(nameof(HasEnded)); Raise(nameof(HasManyFailed)); Raise(nameof(FoundText)); Number();
         SaveNow();   // at once, for the same reason as in Remove: the row is back and its cleanup is no longer owed
         return false;
@@ -1619,9 +1672,12 @@ public sealed class MainViewModel : Observable
     {
         Engine.SignIn = saved.SignIn = source;
         Raise(nameof(SignInText)); SaveSoon();
-        // Whatever was waiting for a sign-in has a new one to try.
-        if (source.Length > 0 && (needsSignIn || Items.Any(i => i.SignInFailed && !i.Gone))) { waits = 0; SignInChanged(SignInSource.Stamp()); }
-        else if (source.Length == 0) needsSignIn = needsSignIn && reading is null;
+        signInRound++; SignInSource.Unknown();
+        if (source.Length == 0) { StopWaiting(); return; }
+        // Whatever was waiting for a sign-in has a new one to try (after the try under way, if there is one).
+        if (Demo.On || closing || !(needsSignIn || Trying || Items.Any(Waits))) return;
+        waits = 0; sourceChanged = true; lastStamp = null;
+        signInTimer.Start(); SignInTick();
     }
 
     // ---- already grabbed ------------------------------------------------------------------------------------------

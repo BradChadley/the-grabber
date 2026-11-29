@@ -60,6 +60,10 @@ public sealed class DownloadItem : Observable
     public Dictionary<string, int>? Asked;
     /// <summary>It failed for want of a sign-in, or because the sign-in could not be read: it goes again when that changes.</summary>
     public bool SignInFailed;
+    /// <summary>It is being tried again because the sign-in changed.</summary>
+    public bool SignInTry;
+    /// <summary>Which choice of sign-in its run began with.</summary>
+    public int SignInRound;
     public Follow? AskedOf;
     /// <summary>Counts the times the row has been taken off or put back, so a fold that was undone does not remove it.</summary>
     public int Leaving;

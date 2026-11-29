@@ -143,17 +143,19 @@ public static class SignInSource
         }
     }
 
+    /// <summary>Held by another program: only a sharing refusal says so. A file that is gone, or may not be opened, is another matter.</summary>
     private static bool Locked(string file)
     {
         try { using var f = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete); return false; }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return true; }
+        catch (IOException e) { return e.HResult is unchecked((int)0x80070020) or unchecked((int)0x80070021); }
+        catch (UnauthorizedAccessException) { return false; }
     }
 
     /// <summary>The browser is open and keeps its sign-in file to itself.</summary>
-    public static bool Held { get { try { return Chromium is not null && Files().Any(f => File.Exists(f) && Locked(f)); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return false; } } }
+    private static bool IsHeld { get { try { return Chromium is not null && Files().Any(f => File.Exists(f) && Locked(f)); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return false; } } }
 
     /// <summary>Chrome and its kin encrypt their sign-ins so that only they can read them (since Chrome 127): no other program can, whether the browser is open or not.</summary>
-    public static bool LockedAway
+    private static bool IsLockedAway
     {
         get
         {
@@ -165,14 +167,28 @@ public static class SignInSource
                 return doc.RootElement.ValueKind == JsonValueKind.Object && doc.RootElement.TryGetProperty("os_crypt", out var crypt) && crypt.ValueKind == JsonValueKind.Object
                     && crypt.TryGetProperty("app_bound_encrypted_key", out var key) && key.ValueKind == JsonValueKind.String && key.GetString() is { Length: > 0 };
             }
-            catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException) { return false; }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException) { return false; }
         }
     }
 
-    /// <summary>Changes when the sign-in may have: another source, newer files, or a browser that let go of them. "" when there is nothing worth waiting for.</summary>
-    public static string Stamp()
+    /// <summary>What the last look found, for the words of an error. The looking itself touches the disk, so it is done off the window's thread.</summary>
+    public static bool Held { get; private set; }
+    public static bool LockedAway { get; private set; }
+    public static async Task LookAsync()
     {
-        if (Engine.SignIn.Length == 0 || LockedAway) return "";
+        string source = Engine.SignIn;
+        var (locked, held) = await Task.Run(() => IsLockedAway ? (true, false) : (false, IsHeld));
+        if (source == Engine.SignIn) (LockedAway, Held) = (locked, held);   // else another was chosen meanwhile
+    }
+    public static void Unknown() => LockedAway = Held = false;
+
+    /// <summary>
+    /// Changes when the sign-in may have: another source, newer files, or a browser that let go of them. Null when there
+    /// is nothing to wait for (off, or a browser that locks its sign-ins away), "" when it could not be looked at just now.
+    /// </summary>
+    public static string? Stamp()
+    {
+        if (Engine.SignIn.Length == 0 || IsLockedAway) return null;
         try
         {
             return Engine.SignIn + string.Concat(Files().Select(f => new FileInfo(f)).Where(f => f.Exists)
@@ -240,6 +256,9 @@ public static class Engine
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return []; }
     }
+
+    /// <summary>The reason a try failed belongs to the sign-in it was made with: said of another, it would be untrue.</summary>
+    public const string OtherSignIn = "Another sign-in was chosen meanwhile.";
 
     /// <summary>The site itself would not serve this without a sign-in (not a proxy asking, not a cookie that would not load).</summary>
     public static bool WantsSignIn(string? error)
@@ -437,6 +456,7 @@ public static class Engine
         Directory.CreateDirectory(CacheDir);
         string file = Path.Combine(CacheDir, Guid.NewGuid().ToString("N") + ".json");
         string? cookies = null;
+        string source = SignIn;
         try
         {
             string[] sign = signIn ? CookieArgs(out cookies) : [];
@@ -451,7 +471,7 @@ public static class Engine
             }
             // Whatever stops the read (a new link, a full drive), the engine is stopped with it and its half-file removed.
             catch (Exception) { Kill(p); TryDelete(file); throw; }
-            if (p.ExitCode != 0 || new FileInfo(file).Length < 2) { TryDelete(file); string? raw = FirstThat(errors, WantsSignIn) ?? LastError(errors); throw new EngineException(Plain(raw), raw); }
+            if (p.ExitCode != 0 || new FileInfo(file).Length < 2) { TryDelete(file); string? raw = FirstThat(errors, WantsSignIn) ?? LastError(errors); if (SignIn.Length > 0 && (WantsSignIn(raw) || CookieTrouble(raw))) await SignInSource.LookAsync(); if (source != SignIn && (WantsSignIn(raw) || CookieTrouble(raw))) throw new EngineException(OtherSignIn, raw); throw new EngineException(Plain(raw), raw); }
             try
             {
                 var info = await Task.Run(() => Parse(file, url), ct);
@@ -826,11 +846,11 @@ public static class Engine
         if (Has("Unsupported URL") || Has("is not a valid URL")) return "This site or link is not supported.";
         if (SignIn.Length > 0 && CookieTrouble(error)) return SignInSource.LockedAway
             ? $"{SignInName} does not let other programs read its sign-ins, open or closed. Sign in on the site in Firefox and choose Firefox here, or choose a cookies file."
-            : SignInSource.Held ? $"{SignInName} is open and holds its sign-ins. Close it fully: this tries again by itself." : $"Could not read the sign-in from {SignInName}.";
+            : SignInSource.Held ? $"{SignInName} is open and holds its sign-ins. Close it fully." : $"Could not read the sign-in from {SignInName}.";
         if (WantsSignIn(error)) return SignIn.Length == 0 ? "This one needs a sign-in. Choose where yours is."
             : SignInSource.LockedAway ? $"The site wants a sign-in, and {SignInName} does not let other programs read its own. Sign in on the site in Firefox and choose Firefox here, or choose a cookies file."
-            : SignIn.StartsWith("file:", StringComparison.Ordinal) ? "The site still wants a sign-in. Save a fresh cookies file over the old one: this tries again by itself."
-            : $"The site still wants a sign-in. Sign in there in {SignInName}: this tries again by itself.";
+            : SignIn.StartsWith("file:", StringComparison.Ordinal) ? "The site still wants a sign-in. Save a fresh cookies file over the old one."
+            : $"The site still wants a sign-in. Sign in there in {SignInName}.";
         if (Has("Private video")) return "This video is private.";
         if (Has("Video unavailable") || Has("has been removed") || Has("not available")) return "This video is not available.";
         if (Has("HTTP Error 404") || Has("HTTP Error 410")) return "Nothing was found at that link.";
