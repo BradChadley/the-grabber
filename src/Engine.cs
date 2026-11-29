@@ -642,7 +642,8 @@ public static class Engine
     /// </summary>
     public static string SubPattern(Request r)
     {
-        string code = r.SubLang is { Length: > 0 } c && c.All(ch => char.IsAsciiLetterOrDigit(ch) || ch == '-') ? c : "en";
+        // YouTube names some tracks with a tail of its own ("it-_0blXBczMBo"), in which an underscore can stand too.
+        string code = r.SubLang is { Length: > 0 } c && c.All(ch => char.IsAsciiLetterOrDigit(ch) || ch is '-' or '_') ? c : "en";
         if (r.SubExact) return code;
         string bare = code.EndsWith("-orig", StringComparison.Ordinal) ? code[..^5] : code.Split('-')[0];
         return bare + ".*," + bare;
@@ -1034,12 +1035,13 @@ public static class Engine
     /// <paramref name="stop"/> is asked once, just before anything is made visible; after that the delivery is carried through.
     /// Returns what to open, or an error when nothing was made.
     /// </summary>
-    public static (string? File, long Bytes, string? Error) Deliver(Request r, string id, string? announced, string? listName, Func<bool> stop, List<(string From, string To)> moved)
+    public static (string? File, long Bytes, string? Error) Deliver(Request r, string id, string? announced, string? listName, Func<bool> stop, List<(string From, string To)> moved, HashSet<string>? only = null)
     {
         const string nothing = "The engine finished but made no file.";
         if (!OwnsStage(r, id)) return (null, 0, nothing);
         string stage = StagePath(r, id);
-        var made = Directory.EnumerateFiles(stage).Where(f => !Leftover(f)).ToList();
+        // With "only", just the files the engine finished and named: what a failed video left half-made is not delivered.
+        var made = Directory.EnumerateFiles(stage).Where(f => !Leftover(f) && (only is null || only.Contains(Path.GetFileName(f)))).ToList();
         if (made.Count == 0) return (null, 0, nothing);
         Directory.CreateDirectory(r.Dir);
         if (stop()) return (null, 0, "Canceled.");
@@ -1056,7 +1058,7 @@ public static class Engine
                 DeleteStage(r, id);
                 return (there, 0, null);
             }
-            foreach (string junk in Directory.EnumerateFiles(stage).Where(Leftover)) TryDelete(junk);
+            foreach (string junk in Directory.EnumerateFiles(stage).Where(f => Leftover(f) || only is not null && !only.Contains(Path.GetFileName(f)))) TryDelete(junk);
             string home = MoveFree(stage, target, folder: true);
             lock (moved) foreach (string from in made) moved.Add((Path.GetFileName(from), Path.Combine(home, Path.GetFileName(from))));
             try { new DirectoryInfo(home).Attributes &= ~FileAttributes.Hidden; } catch (IOException) { }

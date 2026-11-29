@@ -485,12 +485,20 @@ public static class Lists
             catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return false; }
     }
 
-    /// <summary>For a check: one id taken out of a list's memory, as if the list had just gained that video.</summary>
-    internal static void Forget(string listId, string id)
+    /// <summary>Takes ids out of a list's memory, all or none of them. False when it could not be rewritten.</summary>
+    public static bool Forget(string listId, IEnumerable<string> ids)
     {
+        if (Store.Off) return true;
         lock (one)
-            try { string file = FileFor(listId); System.IO.File.WriteAllLines(file, System.IO.File.ReadAllLines(file).Where(l => l.Trim() != id)); }
-            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+            try
+            {
+                string file = FileFor(listId), part = file + ".part";
+                var gone = ids.ToHashSet(StringComparer.Ordinal);
+                System.IO.File.WriteAllLines(part, System.IO.File.ReadAllLines(file).Where(l => !gone.Contains(l.Trim())));
+                System.IO.File.Move(part, file, true);
+                return true;
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return false; }
     }
 
     /// <summary>The name under which the ids a followed list held when it was followed (and each later look) are kept.</summary>

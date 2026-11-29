@@ -830,17 +830,27 @@ public sealed class MainViewModel : Observable
                     }
                 }
             }
-            else if (code == 0 && item.StopFor is null && !item.Gone)
+            // A followed list's videos that did come are delivered even when one of them failed: one dead video must not
+            // hold back the others.
+            else if ((code == 0 || item.Req is { Followed: true, Adding: true } && (await Task.Run(() => Engine.ReadIds(stage))).Count > 0) && item.StopFor is null && !item.Gone && !closing)
             {
                 string? announced = item.Announced, list = item.IsList || item.Req.Playlist ? item.ListName ?? item.Title : null;
                 // Every video finished in any try, read before the working folder is emptied or becomes the list's folder.
                 var pairs = await Task.Run(() => Engine.ReadIds(stage));
+                // What a followed list's look asked for and did not get (a video that failed, or was not there after
+                // all) stops counting as seen, so the next look asks for it again. It is written before anything is
+                // delivered: from here on a crash can only fetch it once more, never lose it. It cannot go on forever:
+                // a look that gets none of its videos ends as a failed row, and leaves them seen.
+                string[] missing = item.Req is { Followed: true, Ids: { } asked } ? [.. asked.Except(pairs.Select(p => p.Id))] : [];
+                int got = pairs.Select(p => p.Id).Distinct().Count();
+                if (missing.Length > 0 && got > 0 && item.Req.ListId is { } followedList && !await Task.Run(() => Lists.Forget(Lists.Seen(followedList), missing)))
+                    throw new EngineException("The list's memory could not be written, so nothing was moved. Try again.", "Could not write");
                 // Cancel is honored up to the moment the files are made visible; from there the delivery is carried through.
                 // Each file that reaches the folder is written down as it moves, so a list remembers it even when a
                 // later move fails, and under whatever free name it got ("Title (2).mp4").
                 var moved = new List<(string From, string To)>();
                 string? file = null; long bytes = 0; string? problem = null;
-                try { (file, bytes, problem) = await Task.Run(() => Engine.Deliver(item.Req, item.Id, announced, list, () => item.Gone, moved)); }
+                try { (file, bytes, problem) = await Task.Run(() => Engine.Deliver(item.Req, item.Id, announced, list, () => item.Gone, moved, missing.Length > 0 ? pairs.Select(p => p.Name).ToHashSet(StringComparer.OrdinalIgnoreCase) : null)); }
                 finally
                 {
                     if (item.Req.ListId is { } listId && moved.Count > 0)
@@ -857,6 +867,7 @@ public sealed class MainViewModel : Observable
                 if (problem is null)
                 {
                     item.File = file; item.Bytes = bytes; done = true;
+                    if (missing.Length > 0) item.Label += $" · {got} of {got + missing.Length}, the rest at the next look";
                     Learn(item);
                 }
                 // Nothing made and nothing announced, for a link that was queued unread: it was turned away as a plain file.

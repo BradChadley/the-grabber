@@ -473,6 +473,28 @@ internal static class Demo
         if (Environment.GetEnvironmentVariable("GRAB_SOUNDDIR") is { Length: > 0 } soundDir) { Directory.CreateDirectory(soundDir); vm.SoundDir = soundDir; Note($"sound to | {vm.SoundDirText}"); }
         if (Environment.GetEnvironmentVariable("GRAB_NAMES") is { Length: > 0 } names) { vm.SetNames(names); Note($"names | {vm.NamesText} | {vm.NamesExample}"); }
         string? act0 = Environment.GetEnvironmentVariable("GRAB_ACT");
+        if (act0 == "glide")
+        {
+            // How smoothly the window moves from a pasted link to "Reading the link", and from there to the card: the
+            // longest waits between two frames, several times over (the first is a fresh start's).
+            await Task.Delay(1500);
+            var gaps = new List<(double At, double Gap)>(); var since = System.Diagnostics.Stopwatch.StartNew(); double before = -1; bool on = true;
+            void Frame(TimeSpan _) { double now = since.Elapsed.TotalMilliseconds; if (before >= 0) gaps.Add((before, now - before)); before = now; if (on) window.RequestAnimationFrame(Frame); }
+            window.RequestAnimationFrame(Frame);
+            string Worst() => string.Join(", ", gaps.OrderByDescending(g => g.Gap).Take(3).OrderBy(g => g.At).Select(g => $"{g.Gap:0} at {g.At:0}"));
+            for (int i = 0; i < 4; i++)
+            {
+                gaps.Clear(); since.Restart(); before = 0;
+                vm.LinkText = link; double set = since.Elapsed.TotalMilliseconds;
+                await Task.Delay(800);
+                Note($"paste {i + 1} | setting it took {set:0} ms | longest waits (ms, at ms after the paste): {Worst()}");
+                while (!vm.HasInfo && !vm.HasError && watch.Elapsed < TimeSpan.FromSeconds(200)) { gaps.Clear(); await Task.Delay(1); }
+                since.Restart(); before = 0; gaps.Clear();
+                await Task.Delay(700); Note($"card  {i + 1} | {Worst()}");
+                vm.Clear(); await Task.Delay(900);
+            }
+            on = false; window.Close(); return;
+        }
         if (act0 == "pipe")
         try
         {
@@ -535,8 +557,9 @@ internal static class Demo
             // Follow the list, then make it look as if its last video had just come out: Look now must queue it, alone.
             vm.Following = true; await Task.Delay(800);
             Note($"followed | {vm.Following} | {vm.FollowingText}");
-            var last = vm.Entries[^1];
-            Lists.Forget(Lists.Seen(vm.ListIdForCheck!), last.Id);
+            // GRAB_FORGET: how many of its last videos have "just come out" (1 unless it says).
+            int gone = int.TryParse(Environment.GetEnvironmentVariable("GRAB_FORGET"), out int many) ? many : 1;
+            Lists.Forget(Lists.Seen(vm.ListIdForCheck!), vm.Entries.TakeLast(gone).Select(x => x.Id).ToArray());
             vm.Clear();
             var look = System.Diagnostics.Stopwatch.StartNew();
             vm.LookNow();
@@ -546,7 +569,13 @@ internal static class Demo
             foreach (var item in vm.Items) Note($"{item.State} | {item.Title} | {item.Word}{item.Meta} | {item.File}");
             vm.LookNow(); await Task.Delay(500);
             while (vm.FollowingText == "Looking now" && look.Elapsed < TimeSpan.FromSeconds(360)) await Task.Delay(100);
+            while (vm.Items.Any(i => i.State is not (ItemState.Done or ItemState.Failed)) && look.Elapsed < TimeSpan.FromSeconds(400)) await Task.Delay(100);
             Note($"looked again | rows {vm.Items.Count} | {vm.FollowingText}");
+            foreach (var item in vm.Items) Note($"{item.State} | {item.Title} | {item.Word}{item.Meta} | {item.File}");
+            // A third look must find nothing: a video that cannot be had is not fetched again forever.
+            vm.LookNow(); await Task.Delay(500);
+            while (vm.FollowingText == "Looking now" && look.Elapsed < TimeSpan.FromSeconds(460)) await Task.Delay(100);
+            Note($"looked a third time | rows {vm.Items.Count}");
             window.Close(); return;
         }
         Note($"chosen | {string.Join(", ", vm.Choices.Select(c => (c.IsOn ? "*" : "") + c.Label + " " + c.Sub))} | {vm.GoNote}");
