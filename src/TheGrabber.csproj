@@ -33,6 +33,8 @@
   <ItemGroup>
     <RuntimeHostConfigurationOption Include="System.GC.ConserveMemory" Value="7" />
     <AvaloniaResource Include="Assets/icon.ico" />
+    <!-- The browser extension, put in a folder of its own when the user's own browser is connected (see MyBrowser). -->
+    <EmbeddedResource Include="Extension/*" LogicalName="ext.%(Filename)%(Extension)" />
     <PackageReference Include="Avalonia.Desktop" Version="12.1.6" />
     <PackageReference Include="Avalonia.Themes.Fluent" Version="12.1.6" />
     <PackageReference Include="Velopack" Version="1.2.161" />

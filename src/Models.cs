@@ -422,6 +422,13 @@ public sealed class Saved
     public string SignIn { get; set; } = "";
     /// <summary>Sites signed in to with a browser of the app's own (see OwnBrowser).</summary>
     public List<SignedIn> SignIns { get; set; } = [];
+    /// <summary>The user's own browsers that have the extension ("my-chrome"), what they let it see ("my-chrome|reddit.com"), and the sites switched off in Settings (see MyBrowser).</summary>
+    public List<string> MyBrowsers { get; set; } = [];
+    public List<string> MyMaySee { get; set; } = [];
+    public Dictionary<string, string> MyProfiles { get; set; } = [];
+    public List<string> MyOff { get; set; } = [];
+    /// <summary>A separate sign-in window was chosen in Settings, by name: it is then what is offered.</summary>
+    public bool Separate { get; set; }
     /// <summary>When the app last looked for a newer yt-dlp (it looks once a day).</summary>
     public long EngineChecked { get; set; }
     /// <summary>When the app last looked for a newer version of itself (it looks once a day).</summary>

@@ -1,0 +1,14 @@
+{
+  "manifest_version": 3,
+  "name": "The Grabber",
+  "version": "@VERSION@",
+  "description": "Hands The Grabber, on this PC, the sign-in of the site it is grabbing from. Nothing else, and only when it asks.",
+  "key": "@KEY@",
+  "minimum_chrome_version": "120",
+  "icons": { "128": "icon.png" },
+  "permissions": ["cookies", "nativeMessaging", "alarms", "storage"],
+  "host_permissions": [@HOSTS@],
+  "optional_host_permissions": ["*://*/*"],
+  "background": { "service_worker": "bridge.js" },
+  "incognito": "not_allowed"
+}

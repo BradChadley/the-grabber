@@ -49,8 +49,8 @@ public static partial class OwnBrowser
     {
         lock (found) if (found.TryGetValue(name, out var known) && (known is null || File.Exists(known))) return known;
         var kind = Kinds.First(k => k.Name == name);
-        string? at = null;
-        try
+        string? at = Demo.Checking && Environment.GetEnvironmentVariable("GRAB_MYEXE") is { Length: > 0 } standIn && Path.GetFileName(standIn).Equals(kind.Exe, StringComparison.OrdinalIgnoreCase) && File.Exists(standIn) ? standIn : null;
+        if (at is null) try
         {
             foreach (var hive in (RegistryKey[])[Registry.CurrentUser, Registry.LocalMachine])
             {
@@ -92,7 +92,7 @@ public static partial class OwnBrowser
     };
     /// <summary>The site a link is on, as the part of its name a sign-in there covers ("old.reddit.com" and "redd.it" are "reddit.com").</summary>
     public static string Site(string link) => Uri.TryCreate(link, UriKind.Absolute, out var uri) && uri.Scheme is "http" or "https" ? SiteOf(uri.IdnHost) : "";
-    private static string SiteOf(string host)
+    internal static string SiteOf(string host)
     {
         host = host.Trim('.').ToLowerInvariant();
         var parts = host.Split('.');
@@ -103,6 +103,7 @@ public static partial class OwnBrowser
         string site = string.Join('.', parts[^keep..]);
         return same.GetValueOrDefault(site, site);
     }
+    public static IEnumerable<string> NamedSites => names.Keys;
     /// <summary>Hosts where each name in front is somebody else's site.</summary>
     private static readonly HashSet<string> shared = ["github.io", "gitlab.io", "blogspot.com", "netlify.app", "vercel.app", "pages.dev", "workers.dev", "herokuapp.com", "web.app", "firebaseapp.com", "neocities.org", "wordpress.com", "tumblr.com", "azurewebsites.net", "onrender.com", "fly.dev", "surge.sh", "glitch.me", "repl.co", "replit.app", "itch.io", "bandcamp.com"];
     public static string SiteName(string site) => names.GetValueOrDefault(site, site);
@@ -129,6 +130,9 @@ public static partial class OwnBrowser
     private static readonly string[] Quiet = ["--no-first-run", "--no-default-browser-check", "--disable-sync", "--allow-browser-signin=false", "--disable-background-mode", "--disable-features=msImplicitSignin"];
     // A check keeps everything outside this PC out of reach, so nothing can be signed in to.
     private static string[] Fence => Environment.GetEnvironmentVariable("GRAB_FENCE") is { Length: > 0 } && Demo.Checking ? ["--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1"] : [];
+
+    /// <summary>For a check, what keeps the "everyday" browser on a profile of its own; nothing otherwise.</summary>
+    internal static IEnumerable<string> CheckArguments => Demo.Checking && Environment.GetEnvironmentVariable("GRAB_MYPROFILE") is { Length: > 0 } p ? ["--user-data-dir=" + p, .. Quiet, "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1, EXCLUDE localhost"] : [];
 
     private static IEnumerable<string> Arguments(string profile, IEnumerable<string> more) => ["--user-data-dir=" + profile, .. Quiet, .. Fence, .. more];
     private static ProcessStartInfo Command(string browser, string profile, IEnumerable<string> more)
@@ -387,5 +391,8 @@ public sealed class SignInTrouble(string words) : EngineException(words, words)
     public const string StillOpen = "The sign-in window is still open. Close it, then try again.";
     public const string Unread = "The browser did not hand the sign-in over. Try again in a moment.";
     public const string Unusable = "The sign-in could not be used. Try again.";
-    public static bool Is(string? error) => error is NoBrowser or StillOpen or Unread or Unusable;
+    private static readonly string[] mine = ["my-chrome", "my-edge", "my-brave"];
+    public static string Closed(string source) => MyBrowser.Named(source) + " is closed. This goes on once it is open.";
+    public static string NoAnswer(string source) => MyBrowser.Named(source) + " did not hand the sign-in over. Try again in a moment.";
+    public static bool Is(string? error) => error is NoBrowser or StillOpen or Unread or Unusable || error is not null && mine.Any(s => error == Closed(s) || error == NoAnswer(s));
 }

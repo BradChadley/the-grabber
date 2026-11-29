@@ -62,6 +62,7 @@ public partial class MainWindow : Window
             // Well after the window is up and usable, so it costs the start nothing.
             DispatcherTimer.RunOnce(() => { vm.FreshenDaily(); vm.UpdateDaily(); }, TimeSpan.FromSeconds(4));
             DispatcherTimer.RunOnce(vm.FollowDue, TimeSpan.FromSeconds(8));
+            vm.StartMine();
             DispatcherTimer.RunOnce(vm.ForgetLeft, TimeSpan.FromSeconds(6));
             // Links from the browser: the one this start was given, and any a later start hands over.
             if (!Demo.On && !Demo.Checking)
@@ -74,6 +75,9 @@ public partial class MainWindow : Window
         // Only after the list has been written for the last time, and only if that worked: otherwise the version waits
         // for the next close, and nothing is lost.
         bool restart = false;
+        vm.CopyWanted += async text => { try { if (Clipboard is { } c) await c.SetTextAsync(text); } catch (Exception) { } };
+        vm.SetupShown += () => { if (settingsOpen) ShowSettings(false); Scroller.Offset = default; };
+        vm.FrontWanted += () => { if (!Demo.Checking && TryGetPlatformHandle()?.Handle is { } handle) Native.BringUp(handle); };
         vm.RestartWanted += () => { restart = true; Close(); };
         Closed += (_, _) => { if (vm.SavedOk) Updates.ApplyOnExit(restart); };
         Closing += (_, _) => { Notice.Hide(Handle); Notice.Release(); Taskbar.Set(Handle, null); Taskbar.Release(); if (WindowState == WindowState.Normal) vm.RememberSize(Width, Height); vm.Close(); };
@@ -250,6 +254,41 @@ public partial class MainWindow : Window
             menu.Items.Add(entry);
         }
         menu.ShowAt(anchor);
+    }
+    private void CopyAddressClick(object? sender, RoutedEventArgs e) => vm.CopyAddress();
+    private void CopyFolderClick(object? sender, RoutedEventArgs e) => vm.CopyFolder();
+    private void CancelSetupClick(object? sender, RoutedEventArgs e) => vm.CancelSetup();
+    private void MySitesClick(object? sender, RoutedEventArgs e)
+    {
+        if (sender is not Control anchor) return;
+        var menu = new MenuFlyout { Placement = PlacementMode.BottomEdgeAlignedRight };
+        foreach (var (site, name, on) in vm.MySites)
+        {
+            var entry = new MenuItem { Header = name, ToggleType = MenuItemToggleType.CheckBox, IsChecked = on, StaysOpenOnClick = MyBrowser.Sites.Contains(site) };
+            entry.Click += (_, _) => vm.SetMySite(site, entry.IsChecked);
+            menu.Items.Add(entry);
+        }
+        menu.ShowAt(anchor);
+    }
+
+    // The extension's folder, dragged out of the steps and onto the browser's page.
+    private PointerPressedEventArgs? tile;
+    private void TilePressed(object? sender, PointerPressedEventArgs e) => tile = e.GetCurrentPoint(this).Properties.IsLeftButtonPressed ? e : null;
+    private void TileReleased(object? sender, PointerReleasedEventArgs e) => tile = null;
+    private async void TileMoved(object? sender, PointerEventArgs e)
+    {
+        if (tile is not { } start) return;
+        var d = e.GetPosition(this) - start.GetPosition(this);
+        if (Math.Abs(d.X) + Math.Abs(d.Y) < 6) return;
+        tile = null;
+        try
+        {
+            if (await StorageProvider.TryGetFolderFromPathAsync(vm.SetupFolder) is not { } folder) return;
+            var data = new DataTransfer();
+            data.Add(DataTransferItem.CreateFile(folder));
+            await DragDrop.DoDragDropAsync(start, data, DragDropEffects.Copy);
+        }
+        catch (Exception) { }   // a drag that cannot be made is simply not made
     }
     private void OpenSignInClick(object? sender, RoutedEventArgs e) => vm.OpenSignIn();
     private void ShowSignInClick(object? sender, RoutedEventArgs e) => vm.ShowSignIn();
@@ -565,6 +604,76 @@ internal static class Demo
     }
 
     /// <summary>
+    /// The user's own browser, from the first press to the download: a real browser on a profile made up for the check, on
+    /// a desktop of its own, reaching nothing but this PC. work/standin/mine.mjs does what the user would do in it.
+    /// </summary>
+    private static async Task MineCheck(MainViewModel vm, Action<string> Note, Action<string> Snap, bool again)
+    {
+        string box = Environment.GetEnvironmentVariable("GRAB_PROFILES")!, refuse = Path.Combine(box, "refuse"), my = "my-" + Environment.GetEnvironmentVariable("GRAB_PICK");
+        int asked = 0, turn = 0; string cookie = "login=good-one; Max-Age=86400";
+        using var site = new System.Net.HttpListener(); site.Prefixes.Add("http://127.0.0.1:47833/"); site.Prefixes.Add("http://localhost:47833/"); site.Start();
+        _ = Task.Run(() =>
+        {
+            while (site.IsListening) try
+                {
+                    var c = site.GetContext();
+                    if (c.Request.Url!.AbsolutePath == "/watch") { asked++; if (cookie.Length > 0) c.Response.Headers.Add("Set-Cookie", cookie + "; HttpOnly; Path=/"); }
+                    c.Response.Close();
+                }
+                catch (Exception) { }
+        });
+        string page = "http://127.0.0.1:47833/watch?v=1", other = "http://localhost:47833/watch?v=1";
+        async Task<bool> Until(Func<bool> ok, double s) { var w = System.Diagnostics.Stopwatch.StartNew(); while (!ok() && w.Elapsed.TotalSeconds < s) await Task.Delay(20); return ok(); }
+        async Task<string> Hand(string what) { string n = (++turn) + (again ? "b" : "a"), did = Path.Combine(box, "did-" + n); File.WriteAllText(Path.Combine(box, "want.part"), n + " " + what); File.Move(Path.Combine(box, "want.part"), Path.Combine(box, "want-" + n)); return await Until(() => File.Exists(did), 60) ? File.ReadAllText(did) : "the hand did not come"; }
+        async Task Read(string l) { vm.Clear(); await Task.Delay(300); vm.LinkText = l; await Until(() => vm.HasError || vm.HasInfo, 60); }
+        string Say() => $"card {vm.HasInfo}{vm.SignedText} | error {vm.HasError} | open {vm.CanOpen} {vm.SignWord} | setting up {vm.SettingUp} | waiting {vm.Signing} {vm.SigningText} | {vm.Error}";
+        var t = System.Diagnostics.Stopwatch.StartNew();
+        if (again)
+        {
+            Note($"20 the app opened again, the browser open: connected {await Until(() => MyBrowser.Open(my), 20)}");
+            t.Restart(); await Read(page + "&restarted"); Note($"20 read in {t.ElapsedMilliseconds} ms | " + Say());
+            site.Stop(); return;
+        }
+        vm.SetSignIn("");
+        await Read(page); Note("1 a site wants a sign-in | " + Say()); Snap("wants");
+        if (my == "my-chrome") vm.OpenSignIn(); else vm.SetSignIn(my); await Until(() => vm.SettingUp, 10); await Task.Delay(900); Snap("setup");
+        Note("2 pressed | " + Say() + $" | in the folder: {string.Join(", ", Directory.GetFiles(MyBrowser.Extension).Select(Path.GetFileName))}");
+        Note("2 the hand: " + await Hand("install " + page));
+        Note($"3 connected: {await Until(() => vm.SetupDone, 30)}"); await Task.Delay(500); Snap("done");
+        Note($"3 and the link read itself: {await Until(() => vm.HasInfo, 60)} | " + Say() + $" | Settings: {vm.SignInText} | {vm.MySitesText}");
+        t.Restart(); await Read(page + "&2"); Note($"4 the next link: {t.ElapsedMilliseconds} ms | " + Say());
+        vm.Pick(vm.Choices[^1]); vm.Download(); Note($"5 downloaded: {await Until(() => vm.Items.Count > 0 && vm.Items[0].State == ItemState.Done, 120)} {vm.Items[0].Error} | cookies files left {Directory.GetFiles(Engine.CacheDir, "cookies-*").Length}");
+        cookie = "login=gone; Max-Age=86400"; Note("6 the hand: " + await Hand("go " + page));
+        await Read(page + "&3"); Note("6 signed out there | " + Say()); Snap("visit");
+        asked = 0; vm.OpenSignIn(); await Until(() => vm.Signing, 5); Note($"7 pressed, the page opened: {await Until(() => asked > 0, 20)} | " + Say()); Snap("visiting");
+        await Task.Delay(4000); Note("7 still waiting: " + vm.Signing + " | " + Say());
+        cookie = "login=good-one"; Note("7 the hand: " + await Hand("go " + page)); t.Restart();
+        Note($"7 signed in there (for the session only), read by itself: {await Until(() => vm.HasInfo, 40)} in {t.ElapsedMilliseconds} ms | " + Say());
+        await Read(other); Note("8 a site that is not on the list | " + Say());
+        vm.OpenSignIn(); await Until(() => vm.Signing, 5); await Task.Delay(1500); Note("8 pressed | " + Say()); Snap("asks");
+        cookie = "login=good-one; Max-Age=86400"; Note("8 the hand: " + await Hand("close")); Note($"8 the tab closed without a yes: {await Until(() => vm.HasError && !vm.Signing, 10)} | " + Say());
+        await Hand("go " + other); vm.OpenSignIn(); await Until(() => vm.Signing, 5); await Task.Delay(1200); Note("9 the hand: " + await Hand("allow")); t.Restart();
+        Note($"9 allowed, read by itself: {await Until(() => vm.HasInfo, 40)} in {t.ElapsedMilliseconds} ms | " + Say() + " | " + vm.MySitesText + " | tabs: " + await Hand("tabs"));
+        vm.SetMySite("localhost", false); await Task.Delay(1500); Note("10 switched off: " + string.Join(",", vm.MySites.Where(s => s.Site is "localhost").Select(s => s.On)) + " listed, may see " + MyBrowser.MaySee(my, "localhost")); await Read(other + "&off"); Note("10 | " + Say());
+        vm.OpenSignIn(); await Until(() => vm.Signing, 5); await Task.Delay(1000); vm.CancelSignIn(); await Task.Delay(800); Note("10 pressed and canceled | " + Say() + " | tabs: " + await Hand("tabs"));
+        vm.SetMySite("127.0.0.1", false); await Task.Delay(300); await Read(page + "&off"); Note("11 a listed site switched off | " + Say());
+        vm.OpenSignIn(); Note($"11 a press is a yes: {await Until(() => vm.HasInfo, 40)} | " + Say());
+        Note("12 the helper ended by force: " + await Hand("bridge")); await Until(() => !MyBrowser.Open(my), 5); MyBrowser.Stale(my, "127.0.0.1");
+        t.Restart(); await Read(page + "&5"); Note($"12 woken again: {t.ElapsedMilliseconds} ms | " + Say()); await Task.Delay(1500); Note("12 tabs: " + await Hand("tabs"));
+        cookie = "login=good-one; Max-Age=86400"; await Hand("go " + page); MyBrowser.Stale(my, "127.0.0.1"); await Read(page + "&6");
+        Note("13 the browser closed: " + await Hand("quit")); await Until(() => !MyBrowser.Open(my), 10);
+        t.Restart(); await Read(page + "&7"); Note($"13 read with what it said a moment ago: {t.ElapsedMilliseconds} ms | " + Say() + " | " + vm.SignInText + " | browsers: " + await Hand("count"));
+        MyBrowser.Stale(my, "127.0.0.1"); t.Restart(); await Read(page + "&8"); Note($"14 and when that is too old it is opened: {t.ElapsedMilliseconds} ms | " + Say()); Note("14 made-up cookies: " + MyBrowser.Jar(my, "127.0.0.1")?.Replace((char)10, ';')); await Task.Delay(3500); Note("14 browsers left open: " + await Hand("count"));
+        MyBrowser.Stale(my, "127.0.0.1"); t.Restart(); string? err = null;
+        async Task Alone() { MyBrowser.LeaveClosed(); try { await MyBrowser.ReadyAsync(my, "127.0.0.1", default); } catch (EngineException e) { err = e.Message; } }
+        await Alone(); Note($"15 the app by itself leaves it closed: {err} | browsers: " + await Hand("count"));
+        Note("16 the hand: " + await Hand("start")); Note($"16 opened by hand, connected: {await Until(() => MyBrowser.Open(my), 15)}");
+        vm.Pick(vm.Choices[^1]); vm.Download(); await Until(() => vm.Items[0].State is ItemState.Done or ItemState.Failed, 60); Note("17 made-up cookies: " + MyBrowser.Jar(my, "127.0.0.1")?.Replace((char)10, ';')); Note($"17 one more download: {vm.Items[0].State} {vm.Items[0].Error} | memory: " + await Hand("memory"));
+        File.WriteAllText(Path.Combine(MyBrowser.Extension, "old.txt"), ""); Note("18 cookies files left: " + Directory.GetFiles(Engine.CacheDir, "cookies-*").Length);
+        site.Stop();
+    }
+
+    /// <summary>
     /// The whole path as a person takes it, on a real link: GRAB_AUTO is the link, GRAB_DIR where the file goes,
     /// GRAB_PICK a tile's name, GRAB_LOG where the timings are written. Run with GRAB_DATA set, so the real list is untouched.
     /// </summary>
@@ -623,6 +732,7 @@ internal static class Demo
             Note("9 rows after | " + string.Join(" , ", vm.Items.Select(i => $"{i.State} wants {i.SignInFailed} gone {i.Gone} try {i.SignInTry} {i.Error} {i.WaitNote}")));
             window.Close(); return;
         }
+        if (act0 is "mine" or "mine-again") { await MineCheck(vm, Note, Snap, act0 == "mine-again"); window.Close(); return; }
         if (act0 == "own") { await OwnCheck(vm, link, Note, Snap); window.Close(); return; }
         if (act0 == "glide")
         {
@@ -1045,6 +1155,8 @@ internal static class Demo
         if (State == "going") vm.DemoRows();
         if (State is "signin" or "signing" or "again") vm.DemoSignIn(State);
         if (State == "signins") { vm.DemoEngine(); vm.DemoSignIn(State); window.ShowSettings(true); }
+        if (State == "my-settings") { vm.DemoEngine(); vm.DemoMine(State); window.ShowSettings(true); }
+        else if (State.StartsWith("my-", StringComparison.Ordinal)) vm.DemoMine(State);
         if (State == "undo") { vm.DemoRows(); vm.Remove(vm.Items[1]); }
         if (State == "cleared") { vm.DemoRows(); vm.ClearEnded(); }
         if (State == "restored") { vm.DemoRows(); vm.ClearEnded(); vm.Undo(); }

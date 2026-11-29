@@ -69,6 +69,7 @@ internal static class Updates
             Browser.Unregister(AppContext.BaseDirectory);
             bool standIn = Environment.GetEnvironmentVariable("GRAB_HOME") is { Length: > 0 };
             if (!(real || standIn) || !Directory.Exists(Engine.HomeDir)) return;
+            MyBrowser.RemoveAll();
             OwnBrowser.RemoveAll();   // the sign-ins first: they go whatever becomes of the rest
             // By name, not the whole folder: someone may have pointed "Save to" inside it, and their videos are theirs.
             foreach (string own in (string[])["bin", "cache", "thumbs"])

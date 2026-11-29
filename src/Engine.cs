@@ -144,7 +144,7 @@ public static class SignInSource
     public static string? Stamp()
     {
         string source = Engine.SignIn;
-        if (source.Length == 0 || OwnBrowser.Is(source)) return null;
+        if (source.Length == 0 || OwnBrowser.Is(source) || MyBrowser.Is(source)) return null;
         try
         {
             return source + string.Concat(Files(source).Select(f => new FileInfo(f)).Where(f => f.Exists).Select(f => $"|{f.LastWriteTimeUtc.Ticks}:{f.Length}"));
@@ -188,11 +188,11 @@ public static class Engine
 
     /// <summary>Where a sign-in comes from when a site asks for one: "", a browser's name, or "file:" and a cookies file.</summary>
     public static string SignIn = "";
-    public static string SignInName => SignIn.Length == 0 ? "Off" : SignIn.StartsWith("file:", StringComparison.Ordinal) ? Path.GetFileName(SignIn[5..]) : OwnBrowser.Named(SignIn);
+    public static string SignInName => SignIn.Length == 0 ? "Off" : SignIn.StartsWith("file:", StringComparison.Ordinal) ? Path.GetFileName(SignIn[5..]) : MyBrowser.Is(SignIn) ? "My " + MyBrowser.Named(SignIn) : OwnBrowser.Is(SignIn) ? "A separate " + OwnBrowser.Named(SignIn) + " window" : OwnBrowser.Named(SignIn);
     /// <summary>There is a sign-in to try on this link: one of the user's own, or the site has been signed in to here.</summary>
-    public static bool CanSign(string link) => SignIn.Length > 0 && (!OwnBrowser.Is(SignIn) || OwnBrowser.Knows(SignIn, OwnBrowser.Site(link)));
+    public static bool CanSign(string link) => SignIn.Length > 0 && (MyBrowser.Is(SignIn) ? MyBrowser.MaySee(SignIn, MyBrowser.Site(link)) : !OwnBrowser.Is(SignIn) || OwnBrowser.Knows(SignIn, OwnBrowser.Site(link)));
     /// <summary>Before a run that is to be signed in: the site's cookies are read if they have not been yet.</summary>
-    public static Task SignInReady(string source, string link, CancellationToken ct = default) => OwnBrowser.ReadyAsync(source, OwnBrowser.Site(link), ct);
+    public static Task SignInReady(string source, string link, CancellationToken ct = default) => MyBrowser.Is(source) ? MyBrowser.ReadyAsync(source, MyBrowser.Site(link), ct) : OwnBrowser.ReadyAsync(source, OwnBrowser.Site(link), ct);
 
     /// <summary>
     /// The arguments that carry the sign-in. A cookies file is never handed over itself: yt-dlp writes its cookie jar
@@ -224,7 +224,8 @@ public static class Engine
         copy = null;
         if (source.Length == 0) return [];
         string? jar = null;
-        bool own = OwnBrowser.Is(source);
+        bool mine = MyBrowser.Is(source), own = mine || OwnBrowser.Is(source);
+        string site = mine ? MyBrowser.Site(link) : OwnBrowser.Site(link);
         if (!own && !source.StartsWith("file:", StringComparison.Ordinal)) return ["--cookies-from-browser", source];
         try
         {
@@ -235,9 +236,9 @@ public static class Engine
             {
                 // Taken and written down in one step, and looked at again once written: a Forget meanwhile sees the copy, or
                 // this sees the Forget. There is no moment in between.
-                lock (copies) { if ((jar = OwnBrowser.Jar(source, OwnBrowser.Site(link))) is null) { copy = null; return []; } copies[temp] = (source + "|" + OwnBrowser.Site(link), null); }
+                lock (copies) { if ((jar = mine ? MyBrowser.Jar(source, site) : OwnBrowser.Jar(source, site)) is null) { copy = null; return []; } copies[temp] = (source + "|" + site, null); }
                 File.WriteAllText(temp, jar);
-                if (!OwnBrowser.Knows(source, OwnBrowser.Site(link))) { Done(temp); return []; }
+                if (!(mine ? MyBrowser.MaySee(source, site) : OwnBrowser.Knows(source, site))) { Done(temp); return []; }
             }
             else
             {
@@ -855,7 +856,7 @@ public static class Engine
         if (SignIn.Length > 0 && CookieTrouble(error)) return $"Could not read the sign-in from {SignInName}.";
         if (WantsSignIn(error)) return SignIn.Length == 0 || OwnBrowser.Is(SignIn) ? "This one needs a sign-in. Paste its link above to sign in."
             : SignIn.StartsWith("file:", StringComparison.Ordinal) ? "The site still wants a sign-in. Save a fresh cookies file over the old one."
-            : $"The site still wants a sign-in. Sign in there in {SignInName}.";
+            : $"The site still wants a sign-in. Sign in there in {(MyBrowser.Is(SignIn) || OwnBrowser.Is(SignIn) ? MyBrowser.Named(SignIn) : SignInName)}.";
         if (Has("Private video")) return "This video is private.";
         if (Has("Video unavailable") || Has("has been removed") || Has("not available")) return "This video is not available.";
         if (Has("HTTP Error 404") || Has("HTTP Error 410")) return "Nothing was found at that link.";

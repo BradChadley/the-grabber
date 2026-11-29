@@ -55,6 +55,14 @@
               <Button Grid.Column="3" Classes="link" Content="Change" Click="SignInClick" Margin="0,0,-8,0" />
             </Grid>
           </Border>
+          <Border Classes="row set" IsVisible="{Binding HasMySites}" ToolTip.Tip="Sites your browser lets The Grabber use your sign-in for, only while it grabs from them">
+            <Grid ColumnDefinitions="30,108,*,Auto">
+              <Path Classes="sym" Data="M2.5,5 H5.6 C5,2 9,2 8.4,5 H11.5 V8 C14.5,7.4 14.5,11.4 11.5,10.8 V13.8 H2.5 Z" />
+              <TextBlock Grid.Column="1" Classes="muted" Text="Its sites" VerticalAlignment="Center" />
+              <TextBlock Grid.Column="2" Text="{Binding MySitesText}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+              <Button Grid.Column="3" Classes="link" Content="Choose" Click="MySitesClick" Margin="0,0,-8,0" />
+            </Grid>
+          </Border>
           <ItemsControl ItemsSource="{Binding SignInRows}">
             <ItemsControl.ItemTemplate>
               <DataTemplate x:DataType="l:SignedInRow">
@@ -202,9 +210,10 @@
         <l:Reveal IsOpen="{Binding HasError}">
           <StackPanel HorizontalAlignment="Center" Margin="0,16,0,0" Spacing="4">
             <TextBlock Classes="bad" Text="{Binding Error}" TextWrapping="Wrap" MaxWidth="560" HorizontalAlignment="Center" TextAlignment="Center" />
-            <Button Classes="go" Click="OpenSignInClick" IsVisible="{Binding CanOpen}" HorizontalAlignment="Center" Margin="0,10,0,4" AutomationProperties.Name="{Binding SignWord}" ToolTip.Tip="Opens a window of it just for The Grabber, on this site. Your own browser is not read">
+            <Button Classes="go" Click="OpenSignInClick" IsVisible="{Binding CanOpen}" HorizontalAlignment="Center" Margin="0,10,0,4" AutomationProperties.Name="{Binding SignWord}" >
               <StackPanel Orientation="Horizontal" Spacing="10">
-                <Path Data="M8,7.6 A2.9,2.9 0 1 0 8,1.8 A2.9,2.9 0 1 0 8,7.6 Z M2.4,14.4 C2.4,11.4 4.9,9.9 8,9.9 C11.1,9.9 13.6,11.4 13.6,14.4" Stroke="{StaticResource OnLoud}" StrokeThickness="1.6" StrokeLineCap="Round" Width="16" Height="16" VerticalAlignment="Center" />
+                <Path Data="M8,7.6 A2.9,2.9 0 1 0 8,1.8 A2.9,2.9 0 1 0 8,7.6 Z M2.4,14.4 C2.4,11.4 4.9,9.9 8,9.9 C11.1,9.9 13.6,11.4 13.6,14.4" Stroke="{StaticResource OnLoud}" StrokeThickness="1.6" StrokeLineCap="Round" Width="16" Height="16" VerticalAlignment="Center" IsVisible="{Binding IsOwn}" />
+                <Path Data="M2.5,5 H5.6 C5,2 9,2 8.4,5 H11.5 V8 C14.5,7.4 14.5,11.4 11.5,10.8 V13.8 H2.5 Z" Stroke="{StaticResource OnLoud}" StrokeThickness="1.6" StrokeJoin="Round" Width="16" Height="16" VerticalAlignment="Center" IsVisible="{Binding IsMine}" />
                 <TextBlock Text="{Binding SignWord}" VerticalAlignment="Center" />
               </StackPanel>
             </Button>
@@ -221,15 +230,89 @@
           </StackPanel>
         </l:Reveal>
 
+        <!-- Connecting the user's own browser, the first time: three steps there, then one line. -->
+        <l:Reveal IsOpen="{Binding SettingUp}">
+          <StackPanel Margin="0,20,0,0">
+            <l:Reveal IsOpen="{Binding SetupSteps}">
+              <StackPanel>
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Spacing="8" Margin="0,0,0,16">
+                  <TextBlock Classes="h3" Text="Connect" />
+                  <TextBlock Classes="h3" FontWeight="Bold" Foreground="{StaticResource Loud}" Text="{Binding SetupTitle}" />
+                  <TextBlock Classes="h3" Text="once" />
+                </StackPanel>
+                <Border Classes="card">
+                  <StackPanel>
+                    <Border Classes="row set" BorderThickness="0" Padding="18,0">
+                      <Grid ColumnDefinitions="30,*,Auto">
+                        <TextBlock Text="1" Foreground="{StaticResource Loud}" FontWeight="SemiBold" VerticalAlignment="Center" />
+                        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="7" VerticalAlignment="Center">
+                          <TextBlock Text="Paste" /><TextBlock Classes="muted" Text="{Binding SetupAddress}" /><TextBlock Text="in the new tab, press Enter" />
+                        </StackPanel>
+                        <Button Grid.Column="2" Classes="link main" Click="CopyAddressClick" Margin="0,0,-8,0" AutomationProperties.Name="Copy the address">
+                          <StackPanel Orientation="Horizontal" Spacing="7">
+                            <Path Data="M5.5,5.5 H13.5 V13.5 H5.5 Z M3,10.5 H2.5 V2.5 H10.5 V3" Stroke="{StaticResource Loud}" StrokeThickness="1.4" StrokeLineCap="Round" StrokeJoin="Round" Width="16" Height="16" VerticalAlignment="Center" />
+                            <TextBlock Text="{Binding CopyWord}" VerticalAlignment="Center" />
+                          </StackPanel>
+                        </Button>
+                      </Grid>
+                    </Border>
+                    <Border Classes="row set" Padding="18,0">
+                      <Grid ColumnDefinitions="30,*,Auto">
+                        <TextBlock Text="2" Foreground="{StaticResource Loud}" FontWeight="SemiBold" VerticalAlignment="Center" />
+                        <TextBlock Grid.Column="1" Text="Switch on Developer mode there" VerticalAlignment="Center" />
+                        <Border Grid.Column="2" Width="34" Height="18" CornerRadius="9" Background="{StaticResource Loud}" AutomationProperties.AccessibilityView="Raw"><Ellipse Width="12" Height="12" Fill="{StaticResource OnLoud}" HorizontalAlignment="Right" Margin="0,0,3,0" /></Border>
+                      </Grid>
+                    </Border>
+                    <Border Classes="row set" Padding="18,16">
+                      <StackPanel Spacing="16">
+                        <Grid ColumnDefinitions="30,*">
+                          <TextBlock Text="3" Foreground="{StaticResource Loud}" FontWeight="SemiBold" VerticalAlignment="Center" />
+                          <TextBlock Grid.Column="1" Text="Drag this onto that page" VerticalAlignment="Center" />
+                        </Grid>
+                        <Border Classes="tile" Name="SetupTile" HorizontalAlignment="Center" Width="168" Height="96" CornerRadius="12" Background="{StaticResource Card2}" Cursor="Hand"
+                                PointerPressed="TilePressed" PointerMoved="TileMoved" PointerReleased="TileReleased" AutomationProperties.Name="The extension's folder, to drag">
+                          <Panel>
+                            <Rectangle RadiusX="12" RadiusY="12" Stroke="{StaticResource LineHot}" StrokeThickness="1.5" StrokeDashArray="4,3" />
+                            <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="9">
+                              <Path Data="M2.5,5 H5.6 C5,2 9,2 8.4,5 H11.5 V8 C14.5,7.4 14.5,11.4 11.5,10.8 V13.8 H2.5 Z" Stroke="{StaticResource Loud}" StrokeThickness="1.6" StrokeJoin="Round" Stretch="Uniform" Width="26" Height="26" HorizontalAlignment="Center" />
+                              <TextBlock Text="The Grabber" FontWeight="SemiBold" HorizontalAlignment="Center" />
+                            </StackPanel>
+                          </Panel>
+                        </Border>
+                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Spacing="2">
+                          <TextBlock Classes="muted" Text="Or press Load unpacked there and paste the folder" FontSize="14" VerticalAlignment="Center" />
+                          <Button Classes="link" Content="{Binding FolderWord}" Click="CopyFolderClick" AutomationProperties.Name="Copy the folder's address" />
+                        </StackPanel>
+                      </StackPanel>
+                    </Border>
+                  </StackPanel>
+                </Border>
+                <Button Classes="link" Click="CancelSetupClick" HorizontalAlignment="Center" Margin="0,10,0,0" AutomationProperties.Name="Cancel connecting">
+                  <StackPanel Orientation="Horizontal" Spacing="7">
+                    <Path Data="M1,1 L9,9 M9,1 L1,9" Stroke="{StaticResource Muted}" StrokeThickness="1.5" StrokeLineCap="Round" Width="10" Height="10" VerticalAlignment="Center" />
+                    <TextBlock Text="Cancel" VerticalAlignment="Center" />
+                  </StackPanel>
+                </Button>
+              </StackPanel>
+            </l:Reveal>
+            <l:Reveal IsOpen="{Binding SetupDone}">
+              <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Spacing="12" Margin="0,6">
+                <Path Data="M2.5,8.5 L6.3,12.2 L13.5,4" Stroke="{StaticResource Ok}" StrokeThickness="1.8" StrokeLineCap="Round" StrokeJoin="Round" Width="16" Height="16" VerticalAlignment="Center" />
+                <TextBlock Classes="h3" Text="{Binding SetupLandedText}" />
+              </StackPanel>
+            </l:Reveal>
+          </StackPanel>
+        </l:Reveal>
+
         <!-- The sign-in window is open: the link waits for it to be closed. -->
         <l:Reveal IsOpen="{Binding Signing}">
           <StackPanel HorizontalAlignment="Center" Margin="0,16,0,0" Spacing="4">
             <TextBlock Text="{Binding SigningText}" TextWrapping="Wrap" MaxWidth="560" HorizontalAlignment="Center" TextAlignment="Center" />
             <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Spacing="10">
-              <Button Classes="link main" Click="ShowSignInClick" AutomationProperties.Name="Show the window">
+              <Button Classes="link main" Click="ShowSignInClick" IsVisible="{Binding ShowTab}" AutomationProperties.Name="{Binding ShowWord}">
                 <StackPanel Orientation="Horizontal" Spacing="7">
                   <Path Data="M1.8,3 L14.2,3 L14.2,13 L1.8,13 Z M1.8,6 L14.2,6" Stroke="{StaticResource Loud}" StrokeThickness="1.4" StrokeJoin="Round" Width="16" Height="16" VerticalAlignment="Center" />
-                  <TextBlock Text="Show the window" VerticalAlignment="Center" />
+                  <TextBlock Text="{Binding ShowWord}" VerticalAlignment="Center" />
                 </StackPanel>
               </Button>
               <Button Classes="link" Click="CancelSignInClick" AutomationProperties.Name="Cancel the sign-in">

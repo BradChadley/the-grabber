@@ -11,6 +11,8 @@ internal static class Program
     [STAThread]
     public static int Main(string[] args)
     {
+        // Started by the browser, for its extension: only the bridge runs, and nothing of the app.
+        if (MyBrowser.IsBridge(args)) return MyBrowser.Bridge();
         Updates.Startup();
         Mark("main");
         Store.Off = Demo.On;
