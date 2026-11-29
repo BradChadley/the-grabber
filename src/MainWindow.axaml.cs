@@ -205,7 +205,7 @@ public partial class MainWindow : Window
             e.Handled = true;
             if (Clipboard is { } clipboard && await clipboard.TryGetTextAsync() is { Length: > 0 } text)
             {
-                vm.LinkText = string.Join(' ', text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+                vm.Pasted(string.Join(' ', text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)));
                 LinkBox.Focus(); LinkBox.CaretIndex = vm.LinkText.Length;
             }
         }
@@ -572,10 +572,16 @@ internal static class Demo
             while (vm.Items.Any(i => i.State is not (ItemState.Done or ItemState.Failed)) && look.Elapsed < TimeSpan.FromSeconds(400)) await Task.Delay(100);
             Note($"looked again | rows {vm.Items.Count} | {vm.FollowingText}");
             foreach (var item in vm.Items) Note($"{item.State} | {item.Title} | {item.Word}{item.Meta} | {item.File}");
-            // A third look must find nothing: a video that cannot be had is not fetched again forever.
-            vm.LookNow(); await Task.Delay(500);
-            while (vm.FollowingText == "Looking now" && look.Elapsed < TimeSpan.FromSeconds(460)) await Task.Delay(100);
-            Note($"looked a third time | rows {vm.Items.Count}");
+            // More looks: a failed row holds its video. Each time it is cleared off, that is a no.
+            for (int more = 3; more <= 4; more++)
+            {
+                vm.LookNow(); await Task.Delay(500);
+                while ((vm.FollowingText == "Looking now" || vm.Items.Any(i => i.State is ItemState.Queued or ItemState.Running)) && look.Elapsed < TimeSpan.FromSeconds(460)) await Task.Delay(100);
+                Note($"look {more} | rows {vm.Items.Count(i => !i.Gone)} | {string.Join(" , ", vm.Items.Where(i => !i.Gone).Select(i => i.State + " " + i.Title))}");
+                MainViewModel.UndoSeconds = 1;
+                if (more == 3) foreach (var gone1 in vm.Items.Where(i => i.State == ItemState.Failed).ToArray()) vm.Remove(gone1);
+                await Task.Delay(3500);
+            }
             window.Close(); return;
         }
         Note($"chosen | {string.Join(", ", vm.Choices.Select(c => (c.IsOn ? "*" : "") + c.Label + " " + c.Sub))} | {vm.GoNote}");

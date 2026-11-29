@@ -1035,7 +1035,7 @@ public static class Engine
     /// <paramref name="stop"/> is asked once, just before anything is made visible; after that the delivery is carried through.
     /// Returns what to open, or an error when nothing was made.
     /// </summary>
-    public static (string? File, long Bytes, string? Error) Deliver(Request r, string id, string? announced, string? listName, Func<bool> stop, List<(string From, string To)> moved, HashSet<string>? only = null)
+    public static (string? File, long Bytes, string? Error) Deliver(Request r, string id, string? announced, string? listName, Func<bool> stop, List<(string From, string To)> moved, HashSet<string>? only = null, Action<string, string>? landed = null)
     {
         const string nothing = "The engine finished but made no file.";
         if (!OwnsStage(r, id)) return (null, 0, nothing);
@@ -1049,6 +1049,20 @@ public static class Engine
         if (listName is not null)
         {
             string target = Path.Combine(r.Dir, Clean(listName));
+            // A followed list's videos leave one by one, each noted the moment it has landed, and only those the engine
+            // finished: whatever a failed video left half-made stays behind in the working folder and goes with it.
+            if (only is not null)
+            {
+                string place = r.AddTo is { } before && TryFolder(before, r.Dir) is { } known ? known : NewFolder(target);
+                foreach (string from in made)
+                {
+                    string to = MoveFree(from, Path.Combine(place, Path.GetFileName(from)), folder: false);
+                    lock (moved) moved.Add((Path.GetFileName(from), to));
+                    landed?.Invoke(Path.GetFileName(from), place);
+                }
+                DeleteStage(r, id);
+                return (place, 0, null);
+            }
             // The new videos of a list taken before go in beside the old ones, each under a free name: only into the
             // very folder this list went to last time (remembered, not guessed from the title), and only when it is a
             // real folder right inside the one chosen to save to.
@@ -1058,8 +1072,10 @@ public static class Engine
                 DeleteStage(r, id);
                 return (there, 0, null);
             }
-            foreach (string junk in Directory.EnumerateFiles(stage).Where(f => Leftover(f) || only is not null && !only.Contains(Path.GetFileName(f)))) TryDelete(junk);
+            // The app's own small files go only once the folder has its new name: if it cannot be renamed (something holds
+            // it open), it is still a working folder that Try again takes up.
             string home = MoveFree(stage, target, folder: true);
+            foreach (string junk in Directory.EnumerateFiles(home).Where(Leftover)) TryDelete(junk);
             lock (moved) foreach (string from in made) moved.Add((Path.GetFileName(from), Path.Combine(home, Path.GetFileName(from))));
             try { new DirectoryInfo(home).Attributes &= ~FileAttributes.Hidden; } catch (IOException) { }
             return (home, 0, null);
@@ -1078,6 +1094,16 @@ public static class Engine
         if (made.Count > 1) return (r.Dir, 0, null);
         main ??= largest;
         return (main, main is not null && File.Exists(main) ? new FileInfo(main).Length : 0, null);
+    }
+
+    /// <summary>Makes a folder under the wanted name, or the next free one.</summary>
+    private static string NewFolder(string wanted)
+    {
+        for (int n = 1; ; n++)
+        {
+            string to = n == 1 ? wanted : $"{wanted} ({n})";
+            if (!File.Exists(to) && !Directory.Exists(to)) return Directory.CreateDirectory(to).FullName;
+        }
     }
 
     private static string? TryFolder(string folder, string parent)

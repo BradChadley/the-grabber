@@ -378,6 +378,11 @@ public sealed class Follow
     public int LastNew { get; set; }
     /// <summary>Why the last look found nothing (the list could not be read, its folder is gone), or null.</summary>
     public string? Problem { get; set; }
+    /// <summary>How often each video that has not arrived yet was asked for. After Most tries it is let be.</summary>
+    public Dictionary<string, int> Tries { get; set; } = [];
+    public const int Most = 3;
+    /// <summary>False for a list followed with 0.4.0, whose memory of what it held also took in videos it never got.</summary>
+    public bool Mended { get; set; }
 }
 
 /// <summary>A followed list, as Settings shows it.</summary>

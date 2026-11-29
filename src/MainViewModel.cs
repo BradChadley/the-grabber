@@ -110,6 +110,8 @@ public sealed class MainViewModel : Observable
     /// <summary>The last link sent from the browser. Any page can send one, so it is never read with the sign-in.</summary>
     private string? fromBrowser;
     public void FromBrowser(string link) { LinkText = link; fromBrowser = link; }
+    /// <summary>Pasted by hand: even the very link the browser sent is now the user's own, and is read again as such.</summary>
+    public void Pasted(string text) { bool again = fromBrowser is not null && text == linkText; fromBrowser = null; if (again) { typing.Stop(); Drop(); HasError = false; ReadLink(); } else LinkText = text; }
 
     public static string[] Links(string text) => text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)
         .Where(w => (w.StartsWith("https://", StringComparison.OrdinalIgnoreCase) || w.StartsWith("http://", StringComparison.OrdinalIgnoreCase)) && Uri.TryCreate(w, UriKind.Absolute, out _))
@@ -758,9 +760,11 @@ public sealed class MainViewModel : Observable
                 if (wanted.Any(have.Contains))
                 {
                     var left = wanted.Where(id => !have.Contains(id)).ToArray();
-                    if (left.Length == 0) { item.Req.Ids = left; done = true; item.File = item.Req.AddTo ?? item.Req.Dir; throw new NothingLeft(); }
+                    // All of it is there already. A working folder left by a try that was cut off on its way out goes.
+                    if (left.Length == 0) { await Task.Run(() => Engine.DeleteStage(item.Req, item.Id)); item.Req.Ids = left; done = true; item.File = item.Req.AddTo ?? item.Req.Dir; throw new NothingLeft(); }
                     item.Req.Ids = left; item.Req.Items = null;   // the ids alone pick them: places in the list can shift
                 }
+                item.Req.Items = null;
                 // The folder an earlier download of this list just made is the one to join.
                 if (Lists.Folder(adding, item.Req.Dir) is { } joined) item.Req.AddTo = joined;
             }
@@ -832,25 +836,28 @@ public sealed class MainViewModel : Observable
             }
             // A followed list's videos that did come are delivered even when one of them failed: one dead video must not
             // hold back the others.
-            else if ((code == 0 || item.Req is { Followed: true, Adding: true } && (await Task.Run(() => Engine.ReadIds(stage))).Count > 0) && item.StopFor is null && !item.Gone && !closing)
+            else if ((code == 0 || item.Req is { Followed: true, Adding: true } && (item.Taken.Length > 0 || (await Task.Run(() => Engine.ReadIds(stage))).Count > 0)) && item.StopFor is null && !item.Gone && !closing)
             {
                 string? announced = item.Announced, list = item.IsList || item.Req.Playlist ? item.ListName ?? item.Title : null;
                 // Every video finished in any try, read before the working folder is emptied or becomes the list's folder.
                 var pairs = await Task.Run(() => Engine.ReadIds(stage));
-                // What a followed list's look asked for and did not get (a video that failed, or was not there after
-                // all) stops counting as seen, so the next look asks for it again. It is written before anything is
-                // delivered: from here on a crash can only fetch it once more, never lose it. It cannot go on forever:
-                // a look that gets none of its videos ends as a failed row, and leaves them seen.
-                string[] missing = item.Req is { Followed: true, Ids: { } asked } ? [.. asked.Except(pairs.Select(p => p.Id))] : [];
-                int got = pairs.Select(p => p.Id).Distinct().Count();
-                if (missing.Length > 0 && got > 0 && item.Req.ListId is { } followedList && !await Task.Run(() => Lists.Forget(Lists.Seen(followedList), missing)))
-                    throw new EngineException("The list's memory could not be written, so nothing was moved. Try again.", "Could not write");
+                // (Noted in the working folder as they finish; what this run saw itself stands in if that could not be read.)
+                pairs = [.. pairs.Concat(item.Taken).Distinct()];
+                bool followed = item.Req is { Followed: true, Adding: true, ListId: not null };
+                string[] asked = followed ? item.Req.Ids ?? [] : [];
+                bool Stop() => item.Gone || item.StopFor is not null || closing;
+                // Each video counts as taken the moment its file is where it belongs, and not before.
+                void Landed(string name, string place)
+                {
+                    Lists.SetFolder(item.Req.ListId, item.Req.Dir, place);
+                    Lists.Add(item.Req.ListId, pairs.Where(p => string.Equals(p.Name, name, StringComparison.OrdinalIgnoreCase)).Select(p => p.Id));
+                }
                 // Cancel is honored up to the moment the files are made visible; from there the delivery is carried through.
                 // Each file that reaches the folder is written down as it moves, so a list remembers it even when a
                 // later move fails, and under whatever free name it got ("Title (2).mp4").
                 var moved = new List<(string From, string To)>();
                 string? file = null; long bytes = 0; string? problem = null;
-                try { (file, bytes, problem) = await Task.Run(() => Engine.Deliver(item.Req, item.Id, announced, list, () => item.Gone, moved, missing.Length > 0 ? pairs.Select(p => p.Name).ToHashSet(StringComparer.OrdinalIgnoreCase) : null)); }
+                try { (file, bytes, problem) = await Task.Run(() => Engine.Deliver(item.Req, item.Id, announced, followed ? list ?? item.Title : list, Stop, moved, followed ? pairs.Select(p => p.Name).ToHashSet(StringComparer.OrdinalIgnoreCase) : null, followed ? Landed : null)); }
                 finally
                 {
                     if (item.Req.ListId is { } listId && moved.Count > 0)
@@ -867,7 +874,10 @@ public sealed class MainViewModel : Observable
                 if (problem is null)
                 {
                     item.File = file; item.Bytes = bytes; done = true;
-                    if (missing.Length > 0) item.Label += $" · {got} of {got + missing.Length}, the rest at the next look";
+                    var arrivedNow = moved.Select(m => m.From).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                    int got = asked.Count(id => pairs.Any(p => p.Id == id && arrivedNow.Contains(p.Name)));
+                    if (got < asked.Length) { item.Label += $" · {got} of {asked.Length}"; item.Hit = Fits(item); Raise(nameof(FoundText)); }
+                    if (Directory.Exists(Engine.StagePath(item.Req, item.Id))) Clean(item);   // it could not be removed just now: it is owed
                     Learn(item);
                 }
                 // Nothing made and nothing announced, for a link that was queued unread: it was turned away as a plain file.
@@ -1227,6 +1237,9 @@ public sealed class MainViewModel : Observable
     {
         if (!item.Gone || item.Forgotten) return;
         item.Forgotten = true;
+        // A followed list's row cleared before its videos arrived is a no to them: they are not asked for again.
+        if (item.Req is { Followed: true, Ids: { } unwanted } && item.State != ItemState.Done && saved.Follows.FirstOrDefault(f => f.ListId == item.Req.ListId) is { } follow)
+            foreach (string id in unwanted) follow.Tries[id] = Follow.Most;
         // An engine that is still stopping holds its files; its run cleans up as it ends (see Run).
         if (saved.Cleanup.Contains(item.Id + "|" + item.Req.Dir) && !working.Contains(item)) Clean(item);
         Engine.TryDelete(item.Req.InfoFile);
@@ -1581,7 +1594,7 @@ public sealed class MainViewModel : Observable
                 // What the list holds today is not "new": only what comes after is fetched by itself. That has to be
                 // written down before the list counts as followed, or a later look would take the whole list.
                 if (!Lists.Add(Lists.Seen(list), Entries.Select(e => e.Id))) { Raise(nameof(Following)); return; }
-                var follow = new Follow { ListId = list, Url = read.Url, Title = read.Title, Checked = DateTimeOffset.UtcNow.ToUnixTimeSeconds() };
+                var follow = new Follow { ListId = list, Url = read.Url, Title = read.Title, Checked = DateTimeOffset.UtcNow.ToUnixTimeSeconds(), Mended = true };
                 Fill(follow, read, choice);
                 saved.Follows.Add(follow);
             }
@@ -1681,6 +1694,16 @@ public sealed class MainViewModel : Observable
                 var taken = await Task.Run(() => Lists.Read(f.ListId, mustExist: false));
                 var seen = await Task.Run(() => Lists.Read(Lists.Seen(f.ListId), mustExist: true));
                 if (taken is null || seen is null) { f.Problem = "its memory could not be read"; f.Checked = now - 23 * 3600; continue; }
+                // With 0.4.0 the memory also took in what a look had queued, arrived or not. Once, what its rows asked for and
+                // never got is taken out of it again.
+                if (!f.Mended)
+                {
+                    var asked = Items.Where(i => !i.Gone).Select(i => i.Req).Concat(older.Select(o => o.Req)).Where(r => r.Followed && r.ListId == f.ListId)
+                        .SelectMany(r => r.Ids ?? []).Where(id => !taken.Contains(id)).ToHashSet();
+                    if (asked.Count > 0 && !await Task.Run(() => Lists.Forget(Lists.Seen(f.ListId), asked))) { f.Problem = "its memory could not be written"; f.Checked = now - 23 * 3600; continue; }
+                    seen.ExceptWith(asked); f.Mended = true;
+                    if (!Live(f)) continue;
+                }
                 // A whole-list download of it still to finish (waiting, paused, not yet shown) takes every new video
                 // itself; this look waits for it.
                 var pending = Items.Where(i => !i.Gone && i.State is not (ItemState.Done or ItemState.Failed)).Select(i => i.Req)
@@ -1688,8 +1711,13 @@ public sealed class MainViewModel : Observable
                 if (pending.Any(r => r.Ids is null)) { f.Checked = now - 23 * 3600; continue; }
                 var fresh = read.Entries.Select(e => e.Id).Where(id => id.Length > 0 && !taken.Contains(id) && !seen.Contains(id)).Distinct().ToList();
                 // Already waiting from an earlier look (not yet taken): not queued twice.
-                var queued = pending.SelectMany(r => r.Ids!).ToHashSet();
-                fresh.RemoveAll(queued.Contains);
+                // Nor is what a failed row still holds (its Try again is for that), or one just taken off that Undo can bring
+                // back. What has been asked for often enough is let be.
+                var held = pending.Concat(Items.Where(i => i.State != ItemState.Done).Select(i => i.Req)).Concat(older.Where(o => (ItemState)o.State == ItemState.Failed).Select(o => o.Req))
+                    .Concat(undo.SelectMany(u => u.Group?.Select(g => g.Item) ?? (u.Item is { } one ? [one] : [])).Where(i => i.State != ItemState.Done).Select(i => i.Req))
+                    .Where(r => r.ListId == f.ListId).SelectMany(r => r.Ids ?? []).ToHashSet();
+                foreach (string id in f.Tries.Keys.Where(taken.Contains).ToArray()) f.Tries.Remove(id);
+                fresh.RemoveAll(id => held.Contains(id) || f.Tries.GetValueOrDefault(id) >= Follow.Most);
                 if (!Live(f)) continue;
                 f.Checked = now; f.LastNew = fresh.Count; f.Problem = null;
                 if (read.Title.Length > 0) f.Title = read.Title;
@@ -1709,16 +1737,16 @@ public sealed class MainViewModel : Observable
                     item.State = ItemState.Queued;
                     Add(item); rows.Add(item);
                 }
-                // Seen only once the rows are safely on disk; if the list could not be written, the next look queues them again.
-                if (SaveNow()) await Task.Run(() => Lists.Add(Lists.Seen(f.ListId), fresh));
+                // Counted with the rows, in one write. They are not marked as seen: a video is done with when it has landed.
+                foreach (string id in fresh) f.Tries[id] = f.Tries.GetValueOrDefault(id) + 1;
+                SaveNow();
                 news.Add((f.Title, fresh.Count));
                 Pump();
                 // The picture last, off the way of everything else (it has its own deadline).
                 if (read.ThumbUrl.Length > 0 && await Thumbs.FetchAsync(read.ThumbUrl, cts.Token) is { } picture)
                 {
-                    bool kept = false;
-                    foreach (var row in rows.Where(r => !r.Gone)) { row.Thumb = picture; Thumbs.Keep(picture, row.Id); kept = true; }
-                    if (!kept) picture.Dispose();
+                    // One row's picture: rows do not share one, since each lets go of its own.
+                    if (rows[0].Gone) picture.Dispose(); else { rows[0].Thumb = picture; Thumbs.Keep(picture, rows[0].Id); }
                 }
             }
         }
