@@ -121,6 +121,16 @@
       </Style.Animations>
     </Style>
 
+    <!-- A card that fills in: each piece fades into the place held for it. (Only ever on small things: see Reveal.) -->
+    <Style Selector=":is(Control).arrive">
+      <Setter Property="Opacity" Value="0" />
+      <Setter Property="Transitions"><Transitions><DoubleTransition Property="Opacity" Duration="0:0:0.22" Easing="CubicEaseOut" /></Transitions></Setter>
+    </Style>
+    <!-- What gives way goes first, so the two are never read through each other. -->
+    <Style Selector=":is(Control).arrive.hold"><Setter Property="Transitions"><Transitions><DoubleTransition Property="Opacity" Duration="0:0:0.1" /></Transitions></Setter></Style>
+    <Style Selector=":is(Control).arrive.after"><Setter Property="Transitions"><Transitions><DoubleTransition Property="Opacity" Duration="0:0:0.2" Delay="0:0:0.1" Easing="CubicEaseOut" /></Transitions></Setter></Style>
+    <Style Selector=":is(Control).arrive.in"><Setter Property="Opacity" Value="1" /></Style>
+
     <!-- The Settings panel and the dimming behind it. How they move is Stage's business (Controls.cs). -->
     <Style Selector="Border.veil">
       <Setter Property="Transitions"><Transitions><DoubleTransition Property="Opacity" Duration="0:0:0.32" Easing="CubicEaseOut" /></Transitions></Setter>
@@ -296,7 +306,8 @@
     <Style Selector="Button.tile:pointerover"><Setter Property="BorderBrush" Value="{StaticResource LineHot}" /></Style>
     <Style Selector="Button.tile:focus-visible"><Setter Property="BorderBrush" Value="{StaticResource Muted}" /></Style>
     <Style Selector="Button.tile:pressed"><Setter Property="RenderTransform" Value="scale(0.97)" /></Style>
-    <Style Selector="Button.tile.on"><Setter Property="BorderBrush" Value="{StaticResource Loud}" /><Setter Property="Background" Value="{StaticResource LoudSoft}" /></Style>
+    <!-- (LoudSoft as it looks on the card, solid: on the way there from a solid color, a see-through one shines.) -->
+    <Style Selector="Button.tile.on"><Setter Property="BorderBrush" Value="{StaticResource Loud}" /><Setter Property="Background" Value="#312122" /></Style>
 
     <!-- The one loud control. -->
     <Style Selector="Button.go">
@@ -320,6 +331,7 @@
         </ControlTemplate>
       </Setter>
     </Style>
+    <Style Selector="Button.go.late"><Setter Property="Background" Value="#5E2F25" /></Style>
     <Style Selector="Button.go:pointerover"><Setter Property="Background" Value="{StaticResource LoudHot}" /></Style>
     <Style Selector="Button.go:pressed"><Setter Property="RenderTransform" Value="scale(0.96)" /></Style>
 
@@ -359,6 +371,7 @@
 
     <!-- Windows' own "Animation effects" switch is off: nothing here fades, slides or glides either. -->
     <Style Selector="Window.still Button"><Setter Property="Transitions"><Transitions /></Setter></Style>
+    <Style Selector="Window.still :is(Control).arrive"><Setter Property="Transitions"><Transitions /></Setter></Style>
     <Style Selector="Window.still TextBlock.h1"><Setter Property="Transitions"><Transitions /></Setter></Style>
     <Style Selector="Window.still Border.linkbox"><Setter Property="Transitions"><Transitions /></Setter></Style>
     <Style Selector="Window.still Path.gear"><Setter Property="Transitions"><Transitions /></Setter></Style>

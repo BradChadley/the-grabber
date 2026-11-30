@@ -31,7 +31,7 @@ public partial class MainWindow : Window
         vm.PropertyChanged += (_, e) =>
         {
             // A drag of the window's edge switches the fitting off; the next change on screen switches it back on.
-            if (e.PropertyName is nameof(MainViewModel.HasLink) or nameof(MainViewModel.HasInfo) or nameof(MainViewModel.HasItems) or nameof(MainViewModel.More) or nameof(MainViewModel.Picking) or nameof(MainViewModel.HasError) or nameof(MainViewModel.Signing) or nameof(MainViewModel.HasUndoNote))
+            if (e.PropertyName is nameof(MainViewModel.HasLink) or nameof(MainViewModel.HasCard) or nameof(MainViewModel.HasItems) or nameof(MainViewModel.More) or nameof(MainViewModel.Picking) or nameof(MainViewModel.HasError) or nameof(MainViewModel.Signing) or nameof(MainViewModel.HasUndoNote))
                 if (WindowState == WindowState.Normal && SizeToContent != SizeToContent.Height) Refit();
         };
         Stage.Behind = Scroller; Stage.Edge = Edge; Stage.Rows = SheetScroll; Stage.Head = SheetHead; Stage.Moved = SheetMoved; Stage.Rested = SheetRested;
@@ -355,6 +355,7 @@ public partial class MainWindow : Window
             any = true;
         }
         if (item.State == ItemState.Done) { Add(item.ShowOpen ? "Open the folder" : "Show in folder", () => { if (item.ShowOpen) vm.First(item); else vm.ShowInFolder(item); }); any = true; }
+        if (item is { State: ItemState.Failed, ShowFolder: true }) { Add("Open the folder", () => vm.ShowInFolder(item)); any = true; }
         if (item.State == ItemState.Queued && item.CanJump) { Add("Start next", () => vm.StartNext(item)); any = true; }
         if (item.State == ItemState.Queued) { Add("Move to the back of the line", () => vm.StartLast(item)); any = true; }
         if (any) menu.Items.Add(new Separator());
@@ -495,7 +496,7 @@ public partial class MainWindow : Window
     private async void AppClick(object? sender, RoutedEventArgs e) => await vm.AppAction();
 
     /// <summary>The card's Change: the folder for the kind of file the chosen tile makes.</summary>
-    private async void ChangeDirClick(object? sender, RoutedEventArgs e) { if (await PickFolder(vm.CardDir, "Where should this go?") is { } path) vm.SetCardDir(path); }
+    private async void ChangeDirClick(object? sender, RoutedEventArgs e) { bool sound = vm.AudioOnly; if (await PickFolder(vm.CardDir, "Where should this go?") is { } path) vm.SetCardDir(path, sound); }
     private async Task<string?> PickFolder(string from, string title)
     {
         var start = await StorageProvider.TryGetFolderFromPathAsync(from);
@@ -802,8 +803,70 @@ internal static class Demo
         vm.First(i); await Until(() => Ended(i), 60); await Task.Delay(700); Row("30 all finished, the site does not answer", i); Put("fail.txt", ""); Put("why.txt", "");
         // 28: a first try leaves something half made, the second, signed in, brings everything.
         Fresh(); Put("fail.txt", ids[1]); Put("why.txt", "Sign in to confirm your age. Use --cookies"); vm.SetSignIn("file:" + jar); Put("once.txt", "1"); i = await Get("28"); await Until(() => Ended(i), 90); await Task.Delay(700); Row("28 the second try, signed in, brings it all", i); vm.SetSignIn(""); Put("why.txt", ""); Put("fail.txt", ""); Put("once.txt", "");
+        // 31: as 8, and what the other row brought is not the same to the byte (the site handed out another cover picture).
+        Fresh(); Put("fail.txt", ids[1]); i = await Get("31"); await Until(() => Ended(i), 90); Put("fail.txt", ""); later = await Get("31", only: true); await Until(() => Ended(later), 60);
+        // 32: and when that file has been thrown away since, or was taken another way, it is taken.
+        if (later.File is { } at31) foreach (string f in Directory.GetFiles(at31, "2 - *")) File.AppendAllText(f, "another cover");
+        vm.First(i); await Until(() => Ended(i), 60); await Task.Delay(700); Row("31 brought by another row, not the same to the byte", i);
+        Fresh(); Put("fail.txt", ids[1]); i = await Get("32"); await Until(() => Ended(i), 90); Put("fail.txt", ""); later = await Get("32", only: true); await Until(() => Ended(later), 60);
+        if (later.File is { } at32) foreach (string f in Directory.GetFiles(at32, "2 - *")) File.Delete(f);
+        vm.First(i); await Until(() => Ended(i), 60); await Task.Delay(700); Row("32 brought by another row, and thrown away since", i);
+        Fresh(); Put("fail.txt", ids[1]); i = await Get("33"); await Until(() => Ended(i), 90); Put("fail.txt", ""); later = await Get("33", only: true); later.Req.Quality = "128K"; await Until(() => Ended(later), 60);
+        vm.First(i); await Until(() => Ended(i), 60); await Task.Delay(700); Row("33 brought by another row another way", i);
         // 17: a reason a newer engine might mend: there is none newer, so it ends as it would have, with what came.
         Fresh(); Put("fail.txt", ids[1]); Put("why.txt", "Something odd"); i = await Get("17"); await Until(() => Ended(i), 120); Row("17 an odd reason", i); Put("why.txt", "");
+    }
+
+    /// <summary>The card that fills in, on real links and with the site's quick answer slow, missing or for a link that has gone.</summary>
+    private static async Task FillCheck(MainWindow window, MainViewModel vm, string link, Action<string> Note, Action<string> Snap)
+    {
+        string box = Environment.GetEnvironmentVariable("LIST_BOX")!;
+        var real = vm.AskGlance; var w = System.Diagnostics.Stopwatch.StartNew(); string last = ""; var lines = new List<string>(); var heights = new List<(double At, double H)>(); bool on = true;
+        string Now() => $"card {vm.HasCard} filling {vm.Filling} shape {vm.ShowShape} info {vm.HasInfo} error {vm.HasError} | '{vm.Title}' by '{vm.DetailBy}' rest '{(vm.RestIn ? vm.DetailRest : "")}' picture {vm.PictureIn} | {string.Join(", ", vm.Choices.Select(c => (c.IsOn ? "*" : "") + (c.Known ? c.Label : "?") + (c.Sized ? " " + c.Sub : "")))} | {(vm.HasSeen ? vm.SeenText : "")} {(vm.ShowNew ? "list rows" : "")}";
+        void Frame(TimeSpan _) { heights.Add((w.Elapsed.TotalMilliseconds, window.ClientSize.Height)); string n = Now(); if (n != last) { last = n; lines.Add($"   {w.ElapsedMilliseconds,5} ms {n}"); } if (on) window.RequestAnimationFrame(Frame); }
+        window.RequestAnimationFrame(Frame);
+        async Task<bool> Until(Func<bool> ok, double s) { var t = System.Diagnostics.Stopwatch.StartNew(); while (!ok() && t.Elapsed.TotalSeconds < s) await Task.Delay(20); return ok(); }
+        void Say(string name)
+        {
+            Note(name); foreach (string l in lines) Note(l);
+            // The way the window's height went: how far, how often it turned round, and the longest single step.
+            int turns = 0; double way = 0, most = 0, dir = 0; for (int k = 1; k < heights.Count; k++) { double d = heights[k].H - heights[k - 1].H; if (Math.Abs(d) < 0.5) continue; if (dir * d < 0) turns++; dir = d; way += Math.Abs(d); most = Math.Max(most, Math.Abs(d)); }
+            Note($"   height {heights.FirstOrDefault().H:0} to {heights.LastOrDefault().H:0}, way {way:0}, turns {turns}, longest step {most:0}, after the card was up {(heights.Where(h => h.At > 700).Select(h => h.H).DefaultIfEmpty(0).Max() - heights.Where(h => h.At > 700).Select(h => h.H).DefaultIfEmpty(0).Min()):0}");
+        }
+        async Task Paste(string text) { vm.Clear(); await Task.Delay(800); Begin(); vm.LinkText = text; }
+        void Begin() { w.Restart(); heights.Clear(); lines.Clear(); last = ""; }
+        async Task Done(string name) { await Until(() => vm.HasInfo || vm.HasError, 60); await Task.Delay(700); Say(name); }
+        string video = "https://www.youtube.com/watch?v=aqz-KE-bpKQ", small = "https://youtu.be/jNQXAC9IVRw", vimeo = "https://vimeo.com/76979871";
+        await Paste(video); foreach (int at in (int[])[60, 120, 200, 300, 450, 700]) { while (w.ElapsedMilliseconds < at) await Task.Delay(5); Snap("a" + at); } await Until(() => vm.HasInfo, 60); foreach (int at in (int[])[0, 80, 160, 400]) { await Task.Delay(at); Snap("b" + at); } await Done("1 a YouTube video");
+        await Paste(small); await Done("2 a small one, fewer sizes"); Snap("small");
+        await Paste(link); await Task.Delay(350); Snap("list-early"); await Done("3 a list"); Snap("list"); Note($"   toggles: new {vm.NewOnly}, following {vm.Following}, {vm.PickText}");
+        await Paste(vimeo); await Done("4 Vimeo");
+        await Paste("https://samplelib.com/lib/preview/mp4/sample-5s.mp4"); await Done("5 a site with no lookup, as before");
+        vm.AskGlance = async (g, ct) => { await Task.Delay(6000, ct); return ("LATE", "LATE", ""); };
+        await Paste(video); await Done("6 the lookup is slower than the read"); await Task.Delay(5000); Note("   later still: " + vm.Title);
+        vm.AskGlance = (g, ct) => Task.FromResult(("", "", ""));
+        await Paste(video); await Done("7 the lookup says nothing");
+        vm.AskGlance = (g, ct) => throw new InvalidOperationException("x");
+        await Paste(video); await Done("8 the lookup breaks");
+        vm.AskGlance = real;
+        await Paste("https://www.youtube.com/watch?v=aqz-KE-bpKz"); await Done("9 no such video"); Snap("error");
+        await Paste(video); await Task.Delay(120); vm.LinkText = small; await Task.Delay(200); Snap("other"); await Done("10 another link while it fills in");
+        await Paste(video); await Until(() => vm.HasInfo, 60); await Task.Delay(500); Begin(); vm.LinkText = small; await Done("11 another link over a full card");
+        await Paste(video); await Task.Delay(400); vm.Clear(); await Task.Delay(900); Say("12 cleared while it fills in");
+        await Paste(video); await Task.Delay(400); int rows = vm.Items.Count; vm.Download(); Note($"13 Download pressed early: rows {vm.Items.Count - rows}, enabled {window.FindControl<Button>("GoButton")!.IsEffectivelyEnabled}"); await Until(() => vm.HasInfo, 60); await Task.Delay(400); Note($"   then: enabled {window.FindControl<Button>("GoButton")!.IsEffectivelyEnabled}"); vm.Pick(vm.Choices[^1]); Note("   picked: " + vm.CardDir.Length + " " + string.Join(",", vm.Choices.Select(c => c.IsOn)));
+        vm.Download(); await Task.Delay(120); Snap("gone"); await Task.Delay(700); Note("   downloading: " + (vm.Items.Count - rows) + " thumb " + (vm.Items[0].Thumb is not null) + " " + vm.Items[0].Title); var item = vm.Items[0]; await Until(() => item.State is ItemState.Done or ItemState.Failed, 90); Note("   " + item.State);
+        await Paste(video); await Task.Delay(300); Snap("seen"); await Done("14 one grabbed before");
+        await Paste(video + "\n" + small); await Done("15 two links");
+        var types = new[] { video, small, link, vimeo, "https://www.youtube.com/shorts/aqz-KE-bpKQ?feature=share", "https://music.youtube.com/watch?v=aqz-KE-bpKQ&list=RDAMVM", "https://m.youtube.com/watch?app=desktop&v=aqz-KE-bpKQ&t=3s", "https://www.youtube.com/@name", "https://www.youtube.com/watch?v=short", "https://vimeo.com/76979871/abc123", "https://vimeo.com/channels/staffpicks", "https://notyoutube.com/watch?v=aqz-KE-bpKQ", "https://youtube.com.evil.io/watch?v=aqz-KE-bpKQ", "https://youtu.be/" };
+        foreach (string t in types) Note($"16 {t} -> {Glance.For(t)?.Ask ?? "none"}");
+        // 18: no such video, tried again by hand; and the same card again after that.
+        await Paste("https://www.youtube.com/watch?v=aqz-KE-bpKz"); await Until(() => vm.HasError, 60); await Task.Delay(500); Begin(); vm.Retry(); await Done("18 no such video, tried again");
+        await Paste(video); await Until(() => vm.HasInfo, 60); vm.LinkText = "https://www.youtube.com/watch?v=aqz-KE-bpKz"; await Until(() => vm.HasError, 60); await Task.Delay(700); Note("18 after a full card | " + Now()); vm.Clear(); await Task.Delay(700); vm.Undo(); await Task.Delay(100); Note("18 undone | " + Now()); await Until(() => vm.HasError, 60);
+        // 17: the folder symbol of a list that did not all come.
+        vm.Clear(); string home = Path.Combine(box, "A list"); Directory.CreateDirectory(home); var some = new DownloadItem { Title = "Cabin building, the whole series", Label = "Audio only", File = home, Error = "This video is private.", Req = new Request { Url = link, Dir = vm.SaveDir, Playlist = true, Got = ["a", "b", "c"], Total = 4 } };
+        some.State = ItemState.Failed; vm.Items.Insert(0, some); some.Shown = true; await Task.Delay(700); Note($"17 folder {some.ShowFolder} '{some.FolderText}' | {some.Word}{some.Meta}"); Snap("some");
+        Directory.Delete(home); some.Refresh(); Note($"   its folder gone: {some.ShowFolder}"); on = false;
+        await Task.CompletedTask;
     }
 
     /// <summary>Copying, on a window station of its own (work/standin/copy.ps1): its clipboard is not the user's.</summary>
@@ -970,6 +1033,7 @@ internal static class Demo
             if ((vm.SubOptions.FirstOrDefault(o => o.Code == lang).Code ?? vm.SubOptions.FirstOrDefault(o => o.Code.StartsWith(lang, StringComparison.Ordinal)).Code) is { } code) vm.SetSubLang(code);
             vm.Subs = true; Note($"subtitles | {vm.SubText} | shown {vm.ShowSubs}");
         }
+        if (act0 == "fill") { await FillCheck(window, vm, link, Note, Snap); window.Close(); return; }
         if (act0 is "dead" or "copy") { await (act0 == "dead" ? DeadCheck(vm, link, Note, Snap) : CopyCheck(vm, Note, Snap)); window.Close(); return; }
         if (act0 == "pipe") { Note($"card | {vm.Title}"); window.Close(); return; }
         if (act0 == "follow")

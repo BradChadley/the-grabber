@@ -66,6 +66,12 @@ public sealed class Request
     public string[]? Got { get; set; }
     /// <summary>For such a list: how many videos it was to bring (0 when that was never said).</summary>
     public int Total { get; set; }
+    /// <summary>Where its videos landed, "id, tab, file", for a list that joins a folder or comes in more than one try.</summary>
+    public string[]? Landed { get; set; }
+    /// <summary>Videos another row has put in the same folder, as last looked at. Each try looks anew; kept only so the row says the same after a restart.</summary>
+    public string[]? Lent { get; set; }
+    /// <summary>Whether another request would make the very same files.</summary>
+    public bool SameKind(Request o) => Height == o.Height && Type == o.Type && Quality == o.Quality && Names == o.Names && Subs == o.Subs && (!Subs || SubLang == o.SubLang) && Sponsors == o.Sponsors && IsPart == o.IsPart;
     /// <summary>A whole list: how many videos it held when it was read (0 for one read as a list of lists, or not at all).</summary>
     public int Listed { get; set; }
     /// <summary>Not its first try: its working folder was there already, or a try has just failed.</summary>
@@ -691,7 +697,7 @@ public static class Engine
         else if (r.Adding) throw new EngineException("The new videos of this list could not be named. Paste the list again to take them.");
         // What already came goes by its ids too. There can be more than a command line holds, so then the filter is in a
         // file. (It is one filter: a second one would mean that either is enough.)
-        string[] got = r.Got ?? [];
+        string[] got = [.. (r.Got ?? []).Union(r.Lent ?? [])];
         // So does what an earlier try finished and is still here: its place in the list, and with it its name, can have changed.
         if (r is { Again: true, Playlist: true, Followed: false, IsPart: false }) got = [.. got.Concat(ReadIds(stage).Where(p => File.Exists(Path.Combine(stage, p.Name))).Select(p => p.Id)).Distinct()];
         if (got.Length > 0)
@@ -1427,7 +1433,9 @@ internal static partial class Jobs
 
 public static class Net
 {
-    private static HttpClient? http;
+    private static HttpClient? http, bare;
+    /// <summary>For looking a link up early: keeps no cookies and goes nowhere but the address asked.</summary>
+    public static HttpClient Bare => bare ??= new HttpClient(new SocketsHttpHandler { UseCookies = false, AllowAutoRedirect = false, PooledConnectionIdleTimeout = TimeSpan.FromSeconds(30) }) { Timeout = TimeSpan.FromSeconds(30) };
     /// <summary>Made on first use, so a start with nothing to fetch never loads the network stack.</summary>
     public static HttpClient Http => http ??= new HttpClient(new SocketsHttpHandler { PooledConnectionIdleTimeout = TimeSpan.FromSeconds(30) }) { Timeout = TimeSpan.FromMinutes(5) };
 }

@@ -194,7 +194,7 @@
         </l:Reveal>
 
         <!-- Reading the link: the card's shape, breathing, so the real one arrives in a place already made for it. -->
-        <l:Reveal IsOpen="{Binding IsReading}">
+        <l:Reveal IsOpen="{Binding ShowShape}">
           <Border Classes="card" Margin="0,18,0,0" Padding="16">
             <Grid ColumnDefinitions="Auto,*">
               <Border Classes.pulse="{Binding Pulse}" Width="168" Height="94" CornerRadius="8" Background="{StaticResource Card2}" />
@@ -367,22 +367,35 @@
         </l:Reveal>
 
         <!-- The link, read: what it is, how big to get it, and Download. -->
-        <l:Reveal IsOpen="{Binding HasInfo}">
-          <Border Classes="card" Margin="0,18,0,0">
+        <!-- The card comes whole, with places held for what is still to come, when the site can say something at once. -->
+        <l:Reveal IsOpen="{Binding HasCard}">
+          <Border Classes="card" Margin="0,18,0,0" IsEnabled="{Binding HasInfo}">
             <StackPanel>
               <Grid ColumnDefinitions="Auto,*" Margin="16">
                 <Border Width="168" Height="94" CornerRadius="8" ClipToBounds="True" Background="{StaticResource NoPicture}">
                   <Panel>
-                    <Image Source="{Binding Thumb}" Stretch="UniformToFill" />
-                    <Border Background="#C0000000" CornerRadius="4" Padding="6,2" HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="6" IsVisible="{Binding Length, Converter={x:Static StringConverters.IsNotNullOrEmpty}}">
+                    <Panel Classes="arrive hold" Classes.in="{Binding Filling}"><Border Classes.pulse="{Binding FillPulse}" Background="{StaticResource Card2}" /></Panel>
+                    <Image Classes="arrive" Classes.in="{Binding PictureIn}" Source="{Binding Thumb}" Stretch="UniformToFill" />
+                    <Border Classes="arrive" Classes.in="{Binding RestIn}" Background="#C0000000" CornerRadius="4" Padding="6,2" HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="6" IsVisible="{Binding Length, Converter={x:Static StringConverters.IsNotNullOrEmpty}}">
                       <TextBlock Text="{Binding Length}" FontSize="12" FontWeight="SemiBold" />
                     </Border>
                   </Panel>
                 </Border>
-                <StackPanel Grid.Column="1" Margin="16,0,0,0" VerticalAlignment="Center" Spacing="4">
-                  <TextBlock Text="{Binding Title}" FontSize="18" FontWeight="SemiBold" TextWrapping="Wrap" MaxLines="2" TextTrimming="CharacterEllipsis" />
-                  <TextBlock Classes="muted" FontSize="14" TextTrimming="CharacterEllipsis"><Run Text="{Binding Detail}" /><Run Text="{Binding SignedText}" Foreground="{StaticResource Ok}" /></TextBlock>
-                </StackPanel>
+                <Panel Grid.Column="1" Margin="16,0,0,0">
+                  <Panel Classes="arrive hold" Classes.in="{Binding TitleWaits}" IsHitTestVisible="False">
+                    <StackPanel VerticalAlignment="Center" Spacing="12">
+                      <Border Classes.pulse="{Binding FillPulse}" Height="14" Width="300" CornerRadius="4" HorizontalAlignment="Left" Background="{StaticResource Card2}" />
+                      <Border Classes.pulse="{Binding FillPulse}" Height="12" Width="150" CornerRadius="4" HorizontalAlignment="Left" Background="{StaticResource Card2}" />
+                    </StackPanel>
+                  </Panel>
+                  <StackPanel VerticalAlignment="Center" Spacing="4">
+                    <TextBlock Classes="arrive" Classes.in="{Binding TitleIn}" Text="{Binding Title}" FontSize="18" FontWeight="SemiBold" TextWrapping="Wrap" MaxLines="2" TextTrimming="CharacterEllipsis" />
+                    <Grid ColumnDefinitions="Auto,*">
+                      <TextBlock Classes="muted arrive" Classes.in="{Binding TitleIn}" FontSize="14" MaxWidth="300" TextTrimming="CharacterEllipsis" Text="{Binding DetailBy}" />
+                      <TextBlock Grid.Column="1" Classes="muted arrive" Classes.in="{Binding RestIn}" FontSize="14" TextTrimming="CharacterEllipsis"><Run Text="{Binding DetailRest}" /><Run Text="{Binding SignedText}" Foreground="{StaticResource Ok}" /></TextBlock>
+                    </Grid>
+                  </StackPanel>
+                </Panel>
               </Grid>
 
               <!-- Taken before: when, how big, and where it is. Download still takes it again. -->
@@ -398,10 +411,13 @@
                 <ItemsControl.ItemTemplate>
                   <DataTemplate x:DataType="l:Choice">
                     <Button Classes="tile" Classes.on="{Binding IsOn}" Click="ChoiceClick">
-                      <StackPanel Spacing="1">
-                        <TextBlock Text="{Binding Label}" FontWeight="SemiBold" />
-                        <TextBlock Classes="muted" Text="{Binding Sub}" FontSize="13" />
-                      </StackPanel>
+                      <Panel>
+                        <Panel Classes="arrive hold" Classes.in="{Binding !Known}" IsHitTestVisible="False"><Border Classes.pulse="{Binding Breathes}" Height="12" Width="62" CornerRadius="4" HorizontalAlignment="Left" VerticalAlignment="Center" Background="{StaticResource Line}" /></Panel>
+                        <StackPanel Spacing="1">
+                          <TextBlock Classes="arrive after" Classes.in="{Binding Known}" Text="{Binding Label}" FontWeight="SemiBold" />
+                          <TextBlock Classes="muted arrive after" Classes.in="{Binding Sized}" Text="{Binding Sub}" FontSize="13" />
+                        </StackPanel>
+                      </Panel>
                     </Button>
                   </DataTemplate>
                 </ItemsControl.ItemTemplate>
@@ -415,27 +431,27 @@
                 </Grid>
               </Border>
 
-              <Border Classes="row" IsVisible="{Binding CanNewOnly}">
+              <Border Classes="row" IsVisible="{Binding ShowNew}">
                 <Grid ColumnDefinitions="130,*,Auto">
                   <TextBlock Classes="muted" Text="Only new ones" VerticalAlignment="Center" />
-                  <TextBlock Grid.Column="1" Text="{Binding NewText}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
-                  <ToggleButton Grid.Column="2" Classes="sw" IsChecked="{Binding NewOnly}" ToolTip.Tip="Leaves out the videos of this list you have downloaded before. Remembered for this list." />
+                  <TextBlock Grid.Column="1" Classes="arrive" Classes.in="{Binding RestIn}" Text="{Binding NewText}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                  <ToggleButton Grid.Column="2" Classes="sw arrive" Classes.in="{Binding RestIn}" IsChecked="{Binding NewOnly}" ToolTip.Tip="Leaves out the videos of this list you have downloaded before. Remembered for this list." />
                 </Grid>
               </Border>
-              <Border Classes="row" IsVisible="{Binding CanNewOnly}">
+              <Border Classes="row" IsVisible="{Binding ShowNew}">
                 <Grid ColumnDefinitions="130,*,Auto">
                   <TextBlock Classes="muted" Text="Follow" VerticalAlignment="Center" />
                   <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center" ClipToBounds="True">
                     <TextBlock Text="New videos come in by themselves" />
                     <TextBlock Classes="muted" Text="looked at once a day" FontSize="13" VerticalAlignment="Center" />
                   </StackPanel>
-                  <ToggleButton Grid.Column="2" Classes="sw" IsChecked="{Binding Following}" ToolTip.Tip="From now on, new videos in this list are downloaded by themselves, the way you chose here. Stop it in Settings, under Following." />
+                  <ToggleButton Grid.Column="2" Classes="sw arrive" Classes.in="{Binding RestIn}" IsChecked="{Binding Following}" ToolTip.Tip="From now on, new videos in this list are downloaded by themselves, the way you chose here. Stop it in Settings, under Following." />
                 </Grid>
               </Border>
-              <Border Classes="row" IsVisible="{Binding CanPick}">
+              <Border Classes="row" IsVisible="{Binding ShowPick}">
                 <Grid ColumnDefinitions="130,*,Auto">
                   <TextBlock Classes="muted" Text="Videos" VerticalAlignment="Center" />
-                  <TextBlock Grid.Column="1" Text="{Binding PickText}" VerticalAlignment="Center" />
+                  <TextBlock Grid.Column="1" Classes="arrive" Classes.in="{Binding RestIn}" Text="{Binding PickText}" VerticalAlignment="Center" />
                   <Button Grid.Column="2" Classes="link" Content="{Binding PickLink}" Click="PickClick" Margin="0,0,-8,0" />
                 </Grid>
               </Border>
@@ -513,8 +529,9 @@
               <Border Classes="row" Background="{StaticResource Deep}" MinHeight="64">
                 <Grid ColumnDefinitions="Auto,*,Auto">
                   <Button Classes="link" Content="{Binding MoreText}" Click="MoreClick" Margin="-8,0,0,0" />
-                  <TextBlock Grid.Column="1" Classes="muted" Text="{Binding GoNote}" FontSize="14" VerticalAlignment="Center" HorizontalAlignment="Right" Margin="0,0,16,0" TextTrimming="CharacterEllipsis" />
-                  <Button Grid.Column="2" Name="GoButton" Classes="go" Content="Download" Click="DownloadClick" VerticalAlignment="Center" />
+                  <TextBlock Grid.Column="1" Classes="muted arrive hold" Classes.in="{Binding Filling}" Text="{Binding ReadingText}" FontSize="14" VerticalAlignment="Center" HorizontalAlignment="Right" Margin="0,0,16,0" TextTrimming="CharacterEllipsis" />
+                  <TextBlock Grid.Column="1" Classes="muted arrive after" Classes.in="{Binding RestIn}" Text="{Binding GoNote}" FontSize="14" VerticalAlignment="Center" HorizontalAlignment="Right" Margin="0,0,16,0" TextTrimming="CharacterEllipsis" />
+                  <Button Grid.Column="2" Name="GoButton" Classes="go" Classes.late="{Binding Filling}" Content="Download" Click="DownloadClick" VerticalAlignment="Center" />
                 </Grid>
               </Border>
             </StackPanel>
@@ -596,7 +613,7 @@
                               <Path Classes="retry" Data="M11.9,8.2 A5,5 0 1 1 10.6,3.4 M11.4,0.9 L11.4,4 L8.3,4" StrokeThickness="1.5" StrokeLineCap="Round" StrokeJoin="Round" />
                             </Panel>
                           </Button>
-                          <Button Classes="icon" Click="FolderClick" IsVisible="{Binding ShowFolder}" ToolTip.Tip="Show in folder" AutomationProperties.Name="Show in folder">
+                          <Button Classes="icon" Click="FolderClick" IsVisible="{Binding ShowFolder}" ToolTip.Tip="{Binding FolderText}" AutomationProperties.Name="{Binding FolderText}">
                             <Path Data="M1.2,3.2 L5.2,3.2 L6.7,4.7 L12.8,4.7 L12.8,11.6 L1.2,11.6 Z" StrokeThickness="1.3" StrokeJoin="Round" />
                           </Button>
                           <Button Classes="icon x" Click="RemoveClick" ToolTip.Tip="{Binding CrossText}" AutomationProperties.Name="{Binding CrossText}">

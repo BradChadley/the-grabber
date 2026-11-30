@@ -23,8 +23,13 @@ public abstract class Observable : INotifyPropertyChanged
 /// <summary>One of the size tiles under a link.</summary>
 public sealed class Choice : Observable
 {
-    public string Label { get; init; } = "";
-    public int Height { get; init; }
+    private string label = ""; public string Label { get => label; set => Set(ref label, value); }
+    public int Height { get; set; }
+    /// <summary>What it is, and how big it would be, are known. (Not yet, on a card that is still being filled in.)</summary>
+    private bool known = true, sized = true;
+    public bool Known { get => known; set { if (Set(ref known, value)) Raise(nameof(Breathes)); } }
+    public bool Breathes => !known && !Reveal.Still;
+    public bool Sized { get => sized; set => Set(ref sized, value); }
     public long Bytes { get; set; }
     private string sub = ""; public string Sub { get => sub; set => Set(ref sub, value); }
     private bool isOn; public bool IsOn { get => isOn; set => Set(ref isOn, value); }
@@ -104,7 +109,8 @@ public sealed class DownloadItem : Observable
     public string First { get => first; private set => Set(ref first, value); }
     public string Second { get => second; private set => Set(ref second, value); }
     private bool isActive, isDone, isFailed, isUnsure, firstLoud, showPlay, showOpen, showFolder;
-    private string crossText = "Cancel";
+    private string crossText = "Cancel", folderText = "Show in folder";
+    public string FolderText { get => folderText; private set => Set(ref folderText, value); }
     /// <summary>The first round button shows a play mark: Resume when paused, Play when finished as one file.</summary>
     public bool ShowPlay { get => showPlay; private set => Set(ref showPlay, value); }
     /// <summary>Finished as a folder (a list): the first button opens it.</summary>
@@ -294,7 +300,10 @@ public sealed class DownloadItem : Observable
         // A whole list ends up as a folder; there is nothing to "play", only to open.
         bool folder = state == ItemState.Done && File is { } path && Directory.Exists(path);
         ShowPlay = state == ItemState.Paused || state == ItemState.Done && !folder;
-        ShowOpen = folder; ShowFolder = state == ItemState.Done && !folder;
+        // A list that did not all come: what did is a folder away, beside Try again.
+        bool some = state == ItemState.Failed && Req.Playlist && File is not null;   // (whether it is still there is looked at when it is pressed)
+        ShowOpen = folder; ShowFolder = state == ItemState.Done && !folder || some;
+        FolderText = some ? "Open the folder" : "Show in folder";
         CrossText = state is ItemState.Done or ItemState.Failed ? "Clear from the list (the file stays)" : "Cancel";
         (First, Second) = state switch
         {
@@ -303,7 +312,7 @@ public sealed class DownloadItem : Observable
             ItemState.Paused => ("Resume", "Cancel"),
             _ => ("Pause", "Cancel"),
         };
-        Word = state switch { ItemState.Done => "Done", ItemState.Failed => Req.Got is not { Length: > 0 and var got } ? "Did not work" : Req.Total > got ? $"{got} of {Req.Total} came" : "Not all came", _ => "" };
+        Word = state switch { ItemState.Done => "Done", ItemState.Failed => (Req.Got?.Union(Req.Lent ?? []).Count() ?? 0) is not (> 0 and var got) ? "Did not work" : Req.Total > got ? $"{got} of {Req.Total} came" : "Not all came", _ => "" };
         switch (state)
         {
             case ItemState.Queued: Meta = WaitNote ?? (line > 1 ? $"Waiting, {Ordinal(line)} in line" : "Waiting for its turn"); break;

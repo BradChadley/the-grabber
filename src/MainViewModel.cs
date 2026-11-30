@@ -92,11 +92,16 @@ public sealed class MainViewModel : Observable
             if (!undoing && linkText.Length > 0) foreach (var old in undo.Where(u => u.Text is not null).ToArray()) Forget(old);
             // What is shown belongs to the old text. It goes at once, not when the next read starts, so Download can
             // never act on a link that is no longer in the box.
-            typing.Stop(); Drop();
             int links = Links(linkText).Length;
+            bool reads = links == 1 && !Demo.On;
+            swapping = HasCard && reads && Fillable(Links(linkText)[0]) is not null;
+            typing.Stop(); Drop();
             HasError = CanGet = false;
             if (links == 0) { IsReading = false; HasLink = false; return; }
-            HasLink = true; IsReading = links == 1 && !Demo.On;
+            // The card before the reading: the small stand-in must not open for a moment on the way.
+            if (reads) BeginFill(Links(linkText)[0]);
+            swapping = false;
+            HasLink = true; IsReading = reads;
             typing.Start();
         }
     }
@@ -142,10 +147,82 @@ public sealed class MainViewModel : Observable
     /// <summary>No link and no downloads: only the name and the box are on screen.</summary>
     public bool IsBare => !hasLink && Items.Count == 0;
     public bool NoLink => !hasLink;
-    public bool IsReading { get => isReading; private set { if (Set(ref isReading, value)) Raise(nameof(Pulse)); } }
+    public bool IsReading { get => isReading; private set { bool was = isReading; isReading = value; if (!value) EndFill(); if (was != value) { Raise(nameof(IsReading)); Raise(nameof(Pulse)); Raise(nameof(ShowShape)); } } }
     /// <summary>The stand-in card breathes while a link is read, unless Windows has animations turned off.</summary>
     public bool Pulse => isReading && !Reveal.Still;
-    public bool HasInfo { get => hasInfo; private set => Set(ref hasInfo, value); }
+    public bool HasInfo { get => hasInfo; private set { if (Set(ref hasInfo, value)) Raise(nameof(HasCard)); } }
+
+    // ---- a card that fills in as things become known ------------------------------------------------------------------
+
+    private bool filling, fillList, restIn, pictureIn;
+    private CancellationTokenSource? fill;
+    private string fillKey = "";
+    /// <summary>The card is up with places held for what the read is still to say.</summary>
+    public bool Filling { get => filling; private set { if (Set(ref filling, value)) { Raise(nameof(HasCard)); Raise(nameof(ShowShape)); Raise(nameof(FillPulse)); Raise(nameof(TitleWaits)); } } }
+    public bool HasCard => hasInfo || filling || swapping;
+    /// <summary>One link gives way to another in the box: the card stays up in between.</summary>
+    private bool swapping;
+    /// <summary>The site can say something about this link at once, and it can be read. (Without the engine there is no read, only a reason.)</summary>
+    private static Glance? Fillable(string link) => Engine.YtDlp is null || !Engine.HasFfmpeg || !Engine.HasDeno && Engine.NeedsDeno(link) ? null : Glance.For(link);
+    /// <summary>The small stand-in for a link nothing can be known about before it is read.</summary>
+    public bool ShowShape => isReading && !filling && !(Links(linkText) is [{ } one] && Fillable(one) is not null);
+    public bool FillPulse => filling && !Reveal.Still;
+    public bool TitleIn => title.Length > 0;
+    public bool TitleWaits => filling && title.Length == 0;
+    /// <summary>What only the read can say is there: length, sizes, how many.</summary>
+    public bool RestIn { get => restIn; private set => Set(ref restIn, value); }
+    public bool PictureIn { get => pictureIn; private set => Set(ref pictureIn, value); }
+    private string detailBy = "", detailRest = "";
+    public string DetailBy { get => detailBy; private set => Set(ref detailBy, value); }
+    public string DetailRest { get => detailRest; private set => Set(ref detailRest, value); }
+    /// <summary>The rows only a list has, held for one from the start.</summary>
+    public bool ShowNew => filling ? fillList : CanNewOnly;
+    public bool ShowPick => filling ? fillList : CanPick;
+    private void ListRows() { Raise(nameof(ShowNew)); Raise(nameof(ShowPick)); }
+    /// <summary>The site's quick answer; a check puts its own here.</summary>
+    internal Func<Glance, CancellationToken, Task<(string Title, string By, string Picture)>> AskGlance = (g, ct) => g.AskAsync(ct);
+
+    /// <summary>Opens the card for a link the site can say something about at once. Everything about it is a courtesy: the read goes its own way.</summary>
+    private async void BeginFill(string link)
+    {
+        // A card that is ready is never taken back to one that is not.
+        if (hasInfo || filling && fillKey == link || Fillable(link) is not { } glance) return;
+        fill?.Cancel();
+        var cts = fill = new CancellationTokenSource();
+        fillKey = link; fillList = glance.List;
+        Title = DetailBy = DetailRest = GoNote = Length = ""; PictureIn = RestIn = false;
+        Entries.Clear(); Picking = false; newOnly = false; Raise(nameof(NewOnly)); Raise(nameof(Following)); Raise(nameof(PickText));
+        if (glance.List) HasSeen = false; else LookForSeen(new VideoInfo { Url = link, VideoKey = glance.Key }, early: true);
+        Choices.Clear();
+        if (glance.List) foreach (var (label, height) in new[] { ("Best", Request.Best), ("1080p", 1080), ("720p", 720) }) Choices.Add(new Choice { Label = label, Height = height, Sized = false });
+        else for (int i = 0; i < 3; i++) Choices.Add(new Choice { Height = -1, Known = false, Sized = false });
+        Choices.Add(new Choice { Label = "Audio only", Height = 0, Sized = false });
+        if (glance.List) Picked0().IsOn = true;
+        Filling = true; ListRows();
+        Raise(nameof(CardDir));
+        try
+        {
+            // The picture of a YouTube video is known by its address: no need to wait for the words.
+            Task early = glance.Picture.Length > 0 ? Picture(glance.Picture) : Task.CompletedTask;
+            var (name, by, picture) = await AskGlance(glance, cts.Token);
+            if (fill != cts || !filling) return;
+            if (name.Length > 0) { DetailBy = by; Title = name; }
+            await early;
+            if (fill == cts && filling && !PictureIn && picture.Length > 0) await Picture(picture);
+        }
+        catch (Exception) { }   // what does not come early comes with the read
+
+        async Task Picture(string at)
+        {
+            var got = await Thumbs.FetchAsync(at, cts.Token, Net.Bare);
+            if (got is null) return;
+            // One left from the try before goes, unless a row has it or it is being let go already (see Drop).
+            if (fill == cts && filling && !PictureIn) { if (Thumb is { } was && was != lettingGo && !thumbGiven) { Thumb = null; was.Dispose(); } Thumb = got; thumbGiven = false; PictureIn = true; } else got.Dispose();
+        }
+    }
+    private void EndFill() { if (!filling) return; fill?.Cancel(); fill = null; fillKey = ""; Filling = false; ListRows(); }
+    /// <summary>The size picked last time, or the nearest one below it.</summary>
+    private Choice Picked0() => Choices.FirstOrDefault(c => c.Height == saved.Pref) ?? Choices.Where(c => c.Height > 0 && c.Height <= saved.Pref).MaxBy(c => c.Height) ?? Choices[0];
     public bool HasError { get => hasError; private set => Set(ref hasError, value); }
     /// <summary>The engine is missing and the error offers to fetch it.</summary>
     public bool CanGet { get => canGet; private set => Set(ref canGet, value); }
@@ -154,13 +231,14 @@ public sealed class MainViewModel : Observable
 
     private string error = "", title = "", detail = "", goNote = "", length = "";
     public string Error { get => error; private set => Set(ref error, value); }
-    public string Title { get => title; private set => Set(ref title, value); }
+    public string Title { get => title; private set { if (Set(ref title, value)) { Raise(nameof(TitleIn)); Raise(nameof(TitleWaits)); } } }
     public string Detail { get => detail; private set => Set(ref detail, value); }
     public string GoNote { get => goNote; private set => Set(ref goNote, value); }
     public string Length { get => length; private set => Set(ref length, value); }
     private Bitmap? thumb; public Bitmap? Thumb { get => thumb; private set => Set(ref thumb, value); }
     /// <summary>The picture now belongs to a row in the list, which keeps it.</summary>
     private bool thumbGiven;
+    private Bitmap? lettingGo;
 
     private string saveDir;
     public string SaveDir { get => saveDir; set { if (Set(ref saveDir, value)) { saved.SaveDir = value; Raise(nameof(CardDir)); Raise(nameof(SoundDirText)); SaveSoon(); } } }
@@ -180,9 +258,9 @@ public sealed class MainViewModel : Observable
     private string SoundTo => soundDir.Length > 0 ? soundDir : saveDir;
     public string SoundDirText => soundDir.Length > 0 ? soundDir : "Same folder as videos";
     /// <summary>The card's own "Save to" row: the folder for what the chosen tile makes.</summary>
-    public string CardDir => AudioOnly ? SoundTo : saveDir;
+    public string CardDir => AudioOnly || filling && !fillList && saved.Pref == 0 ? SoundTo : saveDir;
     /// <summary>The card's Change: changes the folder for the kind the chosen tile makes.</summary>
-    public void SetCardDir(string path) { if (AudioOnly) SoundDir = path; else SaveDir = path; }
+    public void SetCardDir(string path, bool sound) { if (sound) SoundDir = path; else SaveDir = path; }
 
     private bool subs, sponsors, canTrim, canSubs, canSponsors;
     public bool Subs { get => subs; set { if (Set(ref subs, value)) { saved.Subs = value; SaveSoon(); } } }
@@ -201,7 +279,7 @@ public sealed class MainViewModel : Observable
     private bool Trimmed => canTrim && (trimLo > 0.0005 || trimHi < 0.9995);
     public string TrimText => info is null || !Trimmed ? "Whole video" : $"{Words.Clock(trimLo * info.Duration)} to {Words.Clock(trimHi * info.Duration)}";
 
-    private bool AudioOnly => Choices.FirstOrDefault(c => c.IsOn)?.Height == 0;
+    internal bool AudioOnly => Choices.FirstOrDefault(c => c.IsOn)?.Height == 0;
     public string TypeText => AudioOnly
         ? saved.AudioType switch { "m4a" => "M4A", "opus" => "Opus, smallest", "orig" => "As the site has it", _ => "MP3, plays everywhere" }
         : saved.VideoType switch { "orig" => "As the site has it, best quality", "webm" => "Smallest file (WebM)", _ => "MP4, plays everywhere" };
@@ -254,10 +332,12 @@ public sealed class MainViewModel : Observable
     {
         reading?.Cancel(); reading = null;
         if (info?.InfoFile is { } file) Engine.TryDelete(file);
+        EndFill();
         info = null; HasInfo = false; More = false;
         if (Thumb is { } old)
         {
             bool mine = !thumbGiven;
+            lettingGo = old;
             // The card is still folding away with the picture on it; let it finish before the picture is let go.
             DispatcherTimer.RunOnce(() => { if (Thumb == old) Thumb = null; if (mine) old.Dispose(); }, TimeSpan.FromMilliseconds(500));
         }
@@ -387,8 +467,8 @@ public sealed class MainViewModel : Observable
         readingWith = "";
         int round = signInRound;
         needsSignIn = false;
-        if (!quiet) { IsReading = true; CanRetry = CanSignIn = CanOpen = false; }
-        VideoInfo? read = null; Bitmap? picture = null;
+        if (!quiet) { BeginFill(links[0]); IsReading = true; CanRetry = CanSignIn = CanOpen = false; }
+        VideoInfo? read = null; Bitmap? picture = null, kept = null;
         Task<string?>? before = null;   // how the sign-in looked as the try with it began: a change while it runs is a change
         try
         {
@@ -410,7 +490,7 @@ public sealed class MainViewModel : Observable
                 read = await Engine.ProbeAsync(links[0], cts.Token, signIn: true, with: source);
             }
             // The picture is worth a short wait so the card arrives whole, but never holds it up for long.
-            if (read.ThumbUrl.Length > 0 && reading == cts)
+            if (read.ThumbUrl.Length > 0 && reading == cts && !(filling && PictureIn))
             {
                 var mine = read;
                 var fetch = Thumbs.FetchAsync(read.ThumbUrl, cts.Token);
@@ -418,7 +498,8 @@ public sealed class MainViewModel : Observable
                 else _ = fetch.ContinueWith(t => Dispatcher.UIThread.Post(() =>
                 {
                     if (!t.IsCompletedSuccessfully || t.Result is not { } late) return;
-                    if (info == mine && Thumb is null) { Thumb = late; thumbGiven = false; } else late.Dispose();
+                    if (reading == cts && info != mine) { kept?.Dispose(); kept = late; return; }   // here before the card is: it goes on it with the rest
+                    if (info == mine && Thumb is null) { Thumb = late; thumbGiven = false; PictureIn = true; } else late.Dispose();
                 }), TaskScheduler.Default);
             }
             // A YouTube channel's own link lists its tabs (Videos, Live, Shorts), not videos: it is read as its Videos tab,
@@ -431,10 +512,11 @@ public sealed class MainViewModel : Observable
             }
             if (read.IsPlaylist && read.ListId is { } list) { var r = read; r.Taken = await Task.Run(() => Lists.Taken(list)); }
             if (reading != cts) throw new OperationCanceledException();
+            if (picture is null) { picture = kept; kept = null; }
             Show(read, picture);
             if (read.SignIn) Prove(read.SignSource, OwnBrowser.Site(links[0]));
         }
-        catch (OperationCanceledException) { Engine.TryDelete(read?.InfoFile); picture?.Dispose(); }
+        catch (OperationCanceledException) { Engine.TryDelete(read?.InfoFile); picture?.Dispose(); kept?.Dispose(); }
         catch (EngineException e)
         {
             // Signing in, in the user's own browser, is under way and this was only a look at whether it is done.
@@ -510,31 +592,45 @@ public sealed class MainViewModel : Observable
     public async Task GetEngine()
     {
         CanGet = false;
+        string text = linkText;
+        void Progress(string at) { if (linkText == text) Error = at; }   // another link has its own words
         try
         {
-            if (Engine.YtDlp is null) { Error = "Getting yt-dlp from its makers"; await Engine.InstallAsync(); Engine.LookAgain(); }
+            if (Engine.YtDlp is null) { Progress("Getting yt-dlp from its makers"); await Engine.InstallAsync(); Engine.LookAgain(); }
             if (!Engine.HasFfmpeg)
             {
-                Error = "Getting ffmpeg";
-                await Engine.InstallFfmpegAsync(new Progress<double>(part => Error = $"Getting ffmpeg, {part * 100:0}%"));
+                Progress("Getting ffmpeg");
+                await Engine.InstallFfmpegAsync(new Progress<double>(part => Progress($"Getting ffmpeg, {part * 100:0}%")));
             }
             if (!Engine.HasDeno)
             {
-                Error = "Getting deno, which YouTube links need";
-                try { await Engine.InstallDenoAsync(new Progress<double>(part => Error = $"Getting deno, which YouTube links need, {part * 100:0}%")); }
+                Progress("Getting deno, which YouTube links need");
+                try { await Engine.InstallDenoAsync(new Progress<double>(part => Progress($"Getting deno, which YouTube links need, {part * 100:0}%"))); }
                 // Only YouTube needs it: a link from anywhere else goes ahead, and deno is asked for again when it matters.
                 catch (Exception e) when ((e is HttpRequestException or IOException or OperationCanceledException or UnauthorizedAccessException or InvalidDataException) && !Links(linkText).Any(Engine.NeedsDeno)) { }
             }
+            // Another link is there now, with a read of its own; only one that waits for this very thing is read.
+            if (linkText != text && !(CanGet && HasError && reading is null && linkText.Length > 0)) return;
             HasError = false; IsReading = Links(linkText).Length == 1; ReadLink();
         }
-        catch (Exception e) when (e is HttpRequestException or IOException or OperationCanceledException or UnauthorizedAccessException or InvalidDataException) { Fail("Could not get it. Check the connection and try again.", canGet: true); }
+        catch (Exception e) when (e is HttpRequestException or IOException or OperationCanceledException or UnauthorizedAccessException or InvalidDataException) { if (linkText == text) Fail("Could not get it. Check the connection and try again.", canGet: true); }
     }
 
     internal void Show(VideoInfo read, Bitmap? picture)
     {
         info = read;
         Raise(nameof(SignedText));
-        Title = read.Title; Thumb = picture; thumbGiven = false;
+        // Filled in as it stands when the card is up already; a picture that came early stays.
+        bool filled = filling;
+        fill?.Cancel(); fill = null;
+        if (filled && PictureIn) { if (picture != Thumb) picture?.Dispose(); }
+        else
+        {
+            if (Thumb is { } was && was != picture && was != lettingGo && !thumbGiven) { Thumb = null; was.Dispose(); }   // left from a try that failed
+            Thumb = picture; thumbGiven = false;
+        }
+        PictureIn = Thumb is not null;
+        Title = read.Title;
         Length = read.Batch is null && !read.IsPlaylist && read.Duration > 0 ? Words.Clock(read.Duration) : "";
         var heights = read.Video.Select(v => v.Height).Distinct().OrderByDescending(h => h).ToList();
         Detail = string.Join(" · ", new[]
@@ -543,6 +639,8 @@ public sealed class MainViewModel : Observable
             read.IsPlaylist ? (read.Count > 0 ? $"Playlist of {read.Count}" : "Playlist") : Words.Length(read.Duration),
             heights.Count > 0 ? "up to " + Words.Tall(heights[0]) : "",
         }.Where(s => s.Length > 0));
+        DetailBy = read.By;
+        DetailRest = Detail[read.By.Length..];
         trimLo = 0; trimHi = 1; Raise(nameof(TrimLo)); Raise(nameof(TrimHi));
         Duration = read.Duration;
         CanTrim = read.Batch is null && !read.IsPlaylist && read.Duration > 2;
@@ -556,35 +654,47 @@ public sealed class MainViewModel : Observable
         // What this list has given before: the new ones are counted from the list just read, against a small file of ids.
         taken = read.Taken ?? [];
         Fresh = Entries.Count(e => !taken.Contains(e.Id));
-        if (taken.Count > 0 && Entries.Count > 0 && !read.Nested) Detail += Fresh == 0 ? " · none new" : $" · {Fresh} new";
+        if (taken.Count > 0 && Entries.Count > 0 && !read.Nested) { Detail += Fresh == 0 ? " · none new" : $" · {Fresh} new"; DetailRest = Detail[read.By.Length..]; }
         newOnly = read.ListId is { } list && !read.Nested && Entries.Count > 0 && saved.NewOnly.Contains(list);
         if (newOnly) foreach (var e in Entries) e.IsOn = !taken.Contains(e.Id);
         Raise(nameof(NewOnly)); Raise(nameof(CanNewOnly)); Raise(nameof(NewText)); Raise(nameof(Following));
         Raise(nameof(CanPick)); Raise(nameof(PickText));
 
-        Choices.Clear();
+        var made = new List<Choice>();
         if (heights.Count == 0)
         {
             // Nothing read ahead (a playlist or several links), or a site that names no sizes: offer the usual steps.
-            Choices.Add(new Choice { Label = "Best", Height = Request.Best });
-            if (read.IsPlaylist || read.Batch is not null) { Choices.Add(new Choice { Label = "1080p", Height = 1080 }); Choices.Add(new Choice { Label = "720p", Height = 720 }); }
+            made.Add(new Choice { Label = "Best", Height = Request.Best });
+            if (read.IsPlaylist || read.Batch is not null) { made.Add(new Choice { Label = "1080p", Height = 1080 }); made.Add(new Choice { Label = "720p", Height = 720 }); }
         }
         else
         {
             int top = heights[0];
-            Choices.Add(new Choice { Label = top > 1080 ? "Best, " + Words.Tall(top) : Words.Tall(top), Height = top > 1080 ? Request.Best : top });
+            made.Add(new Choice { Label = top > 1080 ? "Best, " + Words.Tall(top) : Words.Tall(top), Height = top > 1080 ? Request.Best : top });
             foreach (int step in (int[])[1080, 720, 480, 360])
-                if (Choices.Count < 3 && step < top && heights.FirstOrDefault(h => h <= step) is > 0 and var h && Choices.All(c => c.Height != h))
-                    Choices.Add(new Choice { Label = Words.Tall(h), Height = h });
+                if (made.Count < 3 && step < top && heights.FirstOrDefault(h => h <= step) is > 0 and var h && made.All(c => c.Height != h))
+                    made.Add(new Choice { Label = Words.Tall(h), Height = h });
         }
-        Choices.Add(new Choice { Label = "Audio only", Height = 0 });
-        // The size picked last time, or the nearest one below it.
-        var pick = Choices.FirstOrDefault(c => c.Height == saved.Pref)
-            ?? Choices.Where(c => c.Height > 0 && c.Height <= saved.Pref).MaxBy(c => c.Height)
-            ?? Choices[0];
-        pick.IsOn = true;
+        made.Add(new Choice { Label = "Audio only", Height = 0 });
+        if (filled) Take(made); else { Choices.Clear(); foreach (var c in made) Choices.Add(c); }
+        Picked0().IsOn = true;
         Raise(nameof(TypeText)); Raise(nameof(ShowQuality)); Raise(nameof(CardDir)); Sizes();
-        StopMine(keep: true); IsReading = false; HasError = CanRetry = CanSignIn = CanOpen = Signing = false; HasInfo = true; HasLink = true;
+        RestIn = true;
+        HasInfo = true;   // before the reading ends: the card that is up does not close in between
+        ListRows();
+        StopMine(keep: true); IsReading = false; HasError = CanRetry = CanSignIn = CanOpen = Signing = false; HasLink = true;
+        ListRows();
+    }
+
+    /// <summary>
+    /// The tiles just worked out go into the ones already on the card, so each fills in where it stands. The last is sound,
+    /// and stays the last; the ones not needed go.
+    /// </summary>
+    private void Take(List<Choice> made)
+    {
+        foreach (var c in Choices) c.IsOn = false;
+        while (Choices.Count > made.Count) Choices.RemoveAt(Choices.Count - 2);
+        for (int i = 0; i < Choices.Count; i++) { Choices[i].Label = made[i].Label; Choices[i].Height = made[i].Height; Choices[i].Known = Choices[i].Sized = true; }
     }
 
     // ---- picking videos of a playlist ---------------------------------------------------------------------------
@@ -638,6 +748,7 @@ public sealed class MainViewModel : Observable
 
     public void Pick(Choice choice)
     {
+        if (choice.Height < 0) return;   // a place held on a card still being filled in
         foreach (var c in Choices) c.IsOn = c == choice;
         saved.Pref = choice.Height; SaveSoon();
         Raise(nameof(TypeText)); Raise(nameof(ShowQuality)); Raise(nameof(CardDir)); Sizes();
@@ -734,7 +845,7 @@ public sealed class MainViewModel : Observable
 
     public void Download()
     {
-        if (info is null || !HasInfo || Choices.FirstOrDefault(c => c.IsOn) is not { } choice) return;
+        if (info is null || !HasInfo || Choices.FirstOrDefault(c => c.IsOn) is not { Height: >= 0 } choice) return;
         if (Entries.Count > 0 && Picked == 0) return;   // nothing chosen from the list
         var read = info;
         // "Only the new ones" always names its videos by id, whatever share of the list they are: without them the
@@ -896,6 +1007,19 @@ public sealed class MainViewModel : Observable
                 // The folder an earlier download of this list just made is the one to join.
                 if (Lists.Folder(adding, item.Req.Dir) is { } joined) item.Req.AddTo = joined;
             }
+            // So is what another row has put in this very folder meanwhile, taken the same way ("Only the new ones", most
+            // likely): only a file it wrote down, and that is still there.
+            // (For this try alone: it is looked at anew each time.)
+            item.Req.Lent = null;
+            if (item.Req is { Got: { Length: > 0 } mine, ListId: { } same, Followed: false } && item.File is { } folder)
+            {
+                var others = Items.Where(o => o != item && !o.Gone && o.Req.ListId == same && o.Req.SameKind(item.Req)).SelectMany(o => o.Req.Landed ?? []).Select(l => l.Split('	', 2)).Where(l => l.Length == 2 && !mine.Contains(l[0]) && (item.Req.Ids is not { Length: > 0 } asked || asked.Contains(l[0]))).ToArray();
+                if (others.Length > 0)
+                {
+                    var there = await Task.Run(() => others.Where(l => string.Equals(Path.GetDirectoryName(l[1]), folder, StringComparison.OrdinalIgnoreCase) && File.Exists(l[1])).Select(l => l[0]).Distinct().ToArray());
+                    if (there.Length > 0) item.Req.Lent = there;
+                }
+            }
             bool again = await Task.Run(() => Directory.Exists(Engine.StagePath(item.Req, item.Id)));
             item.Req.Again = again;
             string stage = await Task.Run(() => Engine.MakeStage(item.Req, item.Id));
@@ -1040,6 +1164,12 @@ public sealed class MainViewModel : Observable
                 }
                 finally
                 {
+                    if (item.Req is { Followed: false, ListId: not null } && (item.Req.Adding || landed.Count > 0) && moved.Count > 0)
+                    {
+                        var place = moved.ToArray();
+                        string[] fresh = [.. pairs.SelectMany(p => place.Where(m => string.Equals(m.From, p.Name, StringComparison.OrdinalIgnoreCase)).Select(m => p.Id + "	" + m.To))];
+                        item.Req.Landed = [.. (item.Req.Landed ?? []).Union(fresh)];
+                    }
                     if (landed.Count > 0)
                     {
                         Brought(item, landed);
@@ -1064,7 +1194,7 @@ public sealed class MainViewModel : Observable
                 }
                 else if (problem is null)
                 {
-                    if (had.Count > 0 && item.Req.Got is { } all && all.Length < item.Req.Total) { item.Label += $" · {all.Length} of {item.Req.Total}"; item.Hit = Fits(item); Raise(nameof(FoundText)); }
+                    if (had.Count > 0 && item.Req.Got is { } all && all.Length + (item.Req.Lent?.Except(all).Count() ?? 0) is var here && here < item.Req.Total) { item.Label += $" · {here} of {item.Req.Total}"; item.Hit = Fits(item); Raise(nameof(FoundText)); }
                     item.File = file; item.Bytes = bytes; done = true;
                     if (asked.Count(arrivedIds.Contains) is var got && got < asked.Length) { item.Label += $" · {got} of {asked.Length}"; item.Hit = Fits(item); Raise(nameof(FoundText)); }
                     if (Directory.Exists(Engine.StagePath(item.Req, item.Id))) Clean(item);   // it could not be removed just now: it is owed
@@ -1348,7 +1478,19 @@ public sealed class MainViewModel : Observable
     }
 
     /// <summary>A finished file, picked out in its folder.</summary>
-    public void ShowInFolder(DownloadItem item) { if (!item.Gone && item.State == ItemState.Done) Open(item.File, select: true); }
+    public void ShowInFolder(DownloadItem item)
+    {
+        if (item.Gone) return;
+        if (item.State == ItemState.Done) Open(item.File, select: true);
+        else if (item is { State: ItemState.Failed, ShowFolder: true }) OpenList(item);
+    }
+    private static async void OpenList(DownloadItem item)
+    {
+        // Off the window's thread: the folder can be on a share that is out of reach.
+        string? at = item.File;
+        if (await Task.Run(() => { bool there = Directory.Exists(at); if (there) Open(at, select: false); return there; })) return;
+        item.Say("Its folder is not where it was any more");
+    }
 
     /// <summary>The second word on a row.</summary>
     public void Second(DownloadItem item)
@@ -2446,8 +2588,15 @@ public sealed class MainViewModel : Observable
     public bool SeenThere { get => seenThere; private set => Set(ref seenThere, value); }
     public void ShowSeen() { if (seenFile.Length > 0) Open(seenFile, select: true); }
 
+    /// <summary>On a drive of this PC, not on a share.</summary>
+    private static bool Near(string path)
+    {
+        try { return !path.StartsWith(@"\\", StringComparison.Ordinal) && Path.GetPathRoot(path) is { Length: > 0 } root && new DriveInfo(root).DriveType is DriveType.Fixed or DriveType.Removable or DriveType.Ram; }
+        catch (Exception e) when (e is ArgumentException or IOException or UnauthorizedAccessException) { return false; }
+    }
+
     /// <summary>Looks through the list (those not shown yet too) for the same video finished before.</summary>
-    private void LookForSeen(VideoInfo read)
+    private void LookForSeen(VideoInfo read, bool early = false)
     {
         HasSeen = false; seenFile = "";
         if (read.Batch is not null || read.IsPlaylist) return;
@@ -2456,6 +2605,8 @@ public sealed class MainViewModel : Observable
         (DateTime When, string Label, long Bytes, string? File)? found = row is not null ? (row.When, row.Label, row.Bytes, row.File)
             : older.FirstOrDefault(o => (ItemState)o.State == ItemState.Done && Same(o.Req)) is { } old ? (DateTimeOffset.FromUnixTimeSeconds(old.When).LocalDateTime, old.Label, old.Bytes, old.File) : null;
         if (found is not { } f) return;
+        // Before the read only what can be looked at without waiting: a share that is out of reach would hold the window.
+        if (early && f.File is { } far && !Near(far)) return;
         bool there = f.File is { } path && File.Exists(path);
         seenFile = there ? f.File! : "";
         SeenThere = there;
@@ -2724,7 +2875,7 @@ public sealed class MainViewModel : Observable
         foreach (var entry in undo.ToArray()) Forget(entry);
         closing = true;
         clock.Stop(); typing.Stop(); saver.Stop(); forgetter.Stop();
-        reading?.Cancel();
+        reading?.Cancel(); fill?.Cancel(); fill = null;
         if (info?.InfoFile is { } file) Engine.TryDelete(file);
         foreach (var item in working) { item.StopFor ??= ItemState.Paused; Engine.Kill(item.Proc); }
         SaveNow();
@@ -2739,7 +2890,7 @@ public static class Thumbs
 {
     public static string PathFor(string id) => Path.Combine(Engine.ThumbDir, id + ".jpg");
 
-    public static async Task<Bitmap?> FetchAsync(string url, CancellationToken ct)
+    public static async Task<Bitmap?> FetchAsync(string url, CancellationToken ct, HttpClient? by = null)
     {
         // A picture comes in 20 seconds or not at all, so a stalled one never holds anything up.
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -2748,7 +2899,7 @@ public static class Thumbs
         try
         {
             // A picture is small: anything past 8 MB is not one, and is not read.
-            using var response = await Net.Http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct);
+            using var response = await (by ?? Net.Http).GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct);
             if (!response.IsSuccessStatusCode || response.Content.Headers.ContentLength > 8 << 20) return null;
             await using var from = await response.Content.ReadAsStreamAsync(ct);
             using var into = new MemoryStream();
