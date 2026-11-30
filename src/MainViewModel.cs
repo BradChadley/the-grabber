@@ -2055,7 +2055,7 @@ public sealed class MainViewModel : Observable
         void On(Action what) => Dispatcher.UIThread.Post(() => { if (!closing) try { what(); } catch (Exception) when (!Demo.Checking) { } });
         MyBrowser.Connected += s => On(() => MineConnected(s));
         // What waited for it there is back at the start: the browser was closed, or the extension started anew and forgot.
-        MyBrowser.Gone += s => On(() => { Raise(nameof(SignInText)); if (mine is { } m && m.Source == s && ShowTab) { StopMine(); ShowWants(); } });
+        MyBrowser.Gone += s => On(() => { Raise(nameof(SignInText)); Raise(nameof(SetupBack)); if (mine is { } m && m.Source == s && ShowTab) { StopMine(); ShowWants(); } });
         MyBrowser.Changed += (s, site) => On(() => { if (mine is { Visit: true } m && m.Source == s && m.Site == site) LookMine(); });
         MyBrowser.Old += s => On(() => { if (setupOf == s && !setupDone) SetupNote = $"Press the reload arrow on The Grabber there: {MyBrowser.Named(s)} still has an older version of it."; });
         MyBrowser.Refused += (s, site) => On(() => { if (mine is not { } m || m.Source != s || m.Site != site) return; if (!m.Visit) { mine = null; StopMine(); ShowWants(); } else { StopMine(); Signing = false; IsReading = true; rereadQuiet = true; ReadLink(); } });
@@ -2073,7 +2073,8 @@ public sealed class MainViewModel : Observable
         foreach (string s in sites.Where(s => saved.MyOff.Contains(s) && !MyBrowser.Sites.Contains(s))) _ = MyBrowser.ForgetAsync(source, s);
         SaveSoon(); Raise(nameof(SignInText)); RaiseMine();
         // While the steps are in view, only a profile that was put in or pressed since ends them, not one that merely turns up.
-        if (setupOf == source) { if (MyBrowser.Adopted(source)) SetupLanded(source); return; }
+        // The paired one turning up is offered, and goes on with a press: it may not be the one the steps are for.
+        if (setupOf == source) { if (MyBrowser.Adopted(source)) SetupLanded(source); else Raise(nameof(SetupBack)); return; }
         if (mine is { Visit: false } m && m.Source == source)
         {
             if (!MyBrowser.MaySee(source, m.Site) || Links(linkText) is not [{ } wanted] || MyBrowser.Site(wanted) != m.Site) return;
@@ -2103,7 +2104,7 @@ public sealed class MainViewModel : Observable
     private bool settingUp, setupDone;
     public bool SettingUp { get => settingUp; private set { if (Set(ref settingUp, value)) Raise(nameof(SetupSteps)); } }
     /// <summary>The steps have become one line: it is connected.</summary>
-    public bool SetupDone { get => setupDone; private set { if (Set(ref setupDone, value)) Raise(nameof(SetupSteps)); } }
+    public bool SetupDone { get => setupDone; private set { if (Set(ref setupDone, value)) { Raise(nameof(SetupSteps)); Raise(nameof(SetupBack)); } } }
     public bool SetupSteps => settingUp && !setupDone;
     private string setupTitle = "", setupAddress = "", setupLanded = "";
     public string SetupTitle { get => setupTitle; private set => Set(ref setupTitle, value); }
@@ -2196,6 +2197,12 @@ public sealed class MainViewModel : Observable
         SetupLive = there;
         Raise(nameof(SetupAway));
     }
+    /// <summary>The browser that was connected before is there (again): the steps need not be done for it.</summary>
+    public bool SetupBack => setupOf is { } s && !setupDone && (Demo.On ? demoBack : MyBrowser.Open(s));
+    private bool demoBack;
+    public string SetupBackText => $"The {setupTitle} you connected is back";
+    /// <summary>"Go on": with the one that is connected.</summary>
+    public void GoOn() { if (setupOf is { } s && !setupDone && MyBrowser.Accept(s)) SetupLanded(s); }
     /// <summary>"I'm there": a browser whose window does not say so in English.</summary>
     public void SayThere()
     {
@@ -2216,6 +2223,7 @@ public sealed class MainViewModel : Observable
         setupSaid = false; SetupThere = SetupLive = false; Raise(nameof(SetupAway)); Raise(nameof(SetupAwayText));
         if (HasError) { setupHid = true; setupWants = CanSignIn; }
         HasError = false; SettingUp = true;
+        Raise(nameof(SetupBack)); Raise(nameof(SetupBackText));
     }
     private void EndSetup() { setupTimer.Stop(); setupOf = null; setupLink = null; SettingUp = false; MyBrowser.Adopt(""); }
     private void BackToLink()
@@ -2300,6 +2308,7 @@ public sealed class MainViewModel : Observable
         Engine.SignIn = state == "my-settings" ? "my-chrome" : "";
         if (state == "my-settings") { saved.MyBrowsers.Add("my-chrome"); saved.MyMaySee.AddRange(MyBrowser.Sites.Select(s => "my-chrome|" + s)); Raise(nameof(SignInText)); RaiseMine(); return; }
         LinkText = "https://www.reddit.com/r/woodworking/comments/1abc"; IsReading = false;
+        if (state == "my-back") { demoBack = true; ShowSetup("my-chrome"); return; }
         if (state is "my-setup" or "my-there" or "my-away") { ShowSetup("my-chrome"); if (state != "my-setup") { FolderWord = "Copied"; SetupSee(true); } if (state == "my-away") SetupSee(false); return; }
         if (state == "my-done") { ShowSetup("my-chrome"); SetupDone = true; return; }
         if (state == "my-asks") { WaitMine(new Mine("my-chrome", "reddit.com", false), "Chrome asks whether The Grabber may use your Reddit sign-in.", true); return; }

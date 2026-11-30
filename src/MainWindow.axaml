@@ -240,6 +240,18 @@
                   <TextBlock Classes="h3" FontWeight="Bold" Foreground="{StaticResource Loud}" Text="{Binding SetupTitle}" />
                   <TextBlock Classes="h3" Text="once" />
                 </StackPanel>
+                <l:Reveal IsOpen="{Binding SetupBack}">
+                  <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Spacing="10" Margin="0,0,0,14">
+                    <Path Data="M2.5,8.5 L6.3,12.2 L13.5,4" Stroke="{StaticResource Ok}" StrokeThickness="1.8" StrokeLineCap="Round" StrokeJoin="Round" Width="16" Height="16" VerticalAlignment="Center" />
+                    <TextBlock Text="{Binding SetupBackText}" VerticalAlignment="Center" />
+                    <Button Classes="link main" Click="GoOnClick" AutomationProperties.Name="Go on with it" ToolTip.Tip="Uses the profile that was connected before">
+                      <StackPanel Orientation="Horizontal" Spacing="7">
+                        <TextBlock Text="Go on" VerticalAlignment="Center" />
+                        <Path Data="M2,7 L12,7 M8,3 L12,7 L8,11" Stroke="{StaticResource Loud}" StrokeThickness="1.5" StrokeLineCap="Round" StrokeJoin="Round" Width="14" Height="14" VerticalAlignment="Center" />
+                      </StackPanel>
+                    </Button>
+                  </StackPanel>
+                </l:Reveal>
                 <Border Classes="card">
                   <StackPanel>
                     <Border Classes="row set" BorderThickness="0" Padding="18,0">

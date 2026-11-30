@@ -255,6 +255,7 @@ public partial class MainWindow : Window
         }
         menu.ShowAt(anchor);
     }
+    private void GoOnClick(object? sender, RoutedEventArgs e) => vm.GoOn();
     private void GoThereClick(object? sender, RoutedEventArgs e) => vm.GoThere();
     private void CopyFolderClick(object? sender, RoutedEventArgs e) => vm.CopyFolder();
     private void SayThereClick(object? sender, RoutedEventArgs e) => vm.SayThere();
@@ -633,7 +634,7 @@ internal static class Demo
         var t = System.Diagnostics.Stopwatch.StartNew();
         if (again)
         {
-            Note($"20 the app opened again, the browser open: connected {await Until(() => MyBrowser.Open(my), 20)}");
+            Note($"20 the app opened again, the browser open with an older extension (0.9): connected {await Until(() => MyBrowser.Open(my), 30)}, now in its folder {File.ReadAllText(Path.Combine(MyBrowser.Extension, "manifest.json")).Split("\"version\": \"")[1][..3]}");
             t.Restart(); await Read(page + "&restarted"); Note($"20 read in {t.ElapsedMilliseconds} ms | " + Say());
             site.Stop(); return;
         }
@@ -679,6 +680,18 @@ internal static class Demo
         vm.OpenSignIn(); await Until(() => vm.SettingUp, 10); Note($"19 pressed again, the steps: {vm.SettingUp}"); vm.CancelSetup(); Note("19 canceled | " + Say());
         vm.OpenSignIn(); await Until(() => vm.SettingUp, 10); await Task.Delay(800); Note("19 the hand: " + await Hand("icon"));
         Note($"19 connected: {await Until(() => vm.SetupDone, 30)}, read by itself: {await Until(() => vm.HasInfo, 40)} | " + Say());
+        // His case: the extension is off, the app gives up waiting and shows the steps, and then it is switched on.
+        Note("21 the hand: " + await Hand("toggle off")); await Until(() => !MyBrowser.Open(my), 10); MyBrowser.Stale(my, "127.0.0.1");
+        await Read(page + "&10"); Note("21 switched off | " + Say());
+        vm.OpenSignIn(); await Until(() => vm.HasError && !vm.Signing && !vm.IsReading, 40); Note("21 pressed | " + Say());
+        vm.OpenSignIn(); await Until(() => vm.SettingUp, 10); Note($"21 the steps: {vm.SettingUp}"); t.Restart();
+        Note("21 the hand: " + await Hand("toggle on")); Note($"21 switched on: connected {await Until(() => MyBrowser.Open(my), 20)}, steps ended {await Until(() => !vm.SettingUp, 8)}, read by itself {await Until(() => vm.HasInfo, 20)} in {t.ElapsedMilliseconds} ms | " + Say());
+        if (vm.SettingUp) vm.CancelSetup();
+        // The connected one turns up by itself while the steps are in view: they stay, and "Go on" ends them.
+        Note("22 the hand: " + await Hand("cut")); MyBrowser.Stale(my, "127.0.0.1"); await Read(page + "&11"); vm.OpenSignIn(); await Until(() => vm.HasError && !vm.Signing && !vm.IsReading, 40);
+        vm.OpenSignIn(); await Until(() => vm.SettingUp, 10); await Task.Delay(900); Note($"22 the steps: {vm.SettingUp}, go on {vm.SetupBack}"); await Hand("start");
+        Note($"22 it turns up: {await Until(() => MyBrowser.Open(my), 20)}"); await Task.Delay(1200); Note($"22 steps stay {vm.SettingUp}, go on {vm.SetupBack}"); Snap("back"); vm.GoOn();
+        Note($"22 gone on: {await Until(() => !vm.SettingUp, 8)}, read by itself {await Until(() => vm.HasInfo, 20)} | " + Say());
         cookie = "login=good-one; Max-Age=86400"; await Hand("go " + page); Note("19 closed: " + await Hand("quit"));
         Note("18 cookies files left: " + Directory.GetFiles(Engine.CacheDir, "cookies-*").Length);
         site.Stop();

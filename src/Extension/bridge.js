@@ -19,7 +19,7 @@ async function hello() {
   const mine = await profile();
   const { origins = [] } = await chrome.permissions.getAll();
   await wish();
-  send({ hello: VERSION, browser, profile: mine, origins, wanted });
+  send({ hello: VERSION, browser, profile: mine, origins, wanted, pressed });
 }
 function connect() {
   if (port) return;
@@ -35,11 +35,16 @@ chrome.alarms.onAlarm.addListener(() => { if (port) chrome.alarms.clear('again')
 chrome.runtime.onStartup.addListener(connect);
 // Put in just now, or its icon pressed, in the profile the user is in: this is the one The Grabber is to use, if it is
 // being set up. Said with every hello for ten minutes, or until The Grabber has taken it.
-let wanted = 0;
-const wish = async () => wanted ||= (await chrome.storage.local.get('wanted')).wanted ?? 0;
-async function want() { await chrome.storage.local.set({ wanted: wanted = Date.now() }); connect(); await hello(); }
+let wanted = 0, pressed = false;
+async function wish() { if (wanted) return; const s = await chrome.storage.local.get(['wanted', 'pressed']); if (!wanted) { wanted = s.wanted ?? 0; pressed = s.pressed ?? false; } }
+async function want(icon = false) { await chrome.storage.local.set({ wanted: wanted = Date.now(), pressed: pressed = icon }); connect(); await hello(); }
 chrome.runtime.onInstalled.addListener(({ reason }) => { if (reason === 'install') want(); else connect(); });
-chrome.action.onClicked.addListener(want);
+chrome.action.onClicked.addListener(() => { want(true); });
+// Switched on again (the worker is put in anew then, and at no ordinary start of the browser): the same, unless it was
+// The Grabber that had it load itself anew.
+self.addEventListener('install', () => {
+  chrome.storage.local.get('reloaded').then(({ reloaded = 0 }) => { if (Date.now() - reloaded > 30000) return want(); connect(); }).catch(() => { });
+});
 chrome.permissions.onAdded.addListener(() => { connect(); hello(); });
 chrome.permissions.onRemoved.addListener(() => { connect(); hello(); });
 
@@ -70,7 +75,7 @@ async function heard(m) {
     case 'forget': { try { await chrome.permissions.remove({ origins: m.patterns }); } catch { } return; }
     case 'done': { for (const t of wakeTabs) await close(t); wakeTabs.clear(); return; }
     case 'taken': { wanted = 1; await chrome.storage.local.set({ wanted }); await hello(); return; }
-    case 'reload': { chrome.runtime.reload(); return; }
+    case 'reload': { await chrome.storage.local.set({ reloaded: Date.now() }); chrome.runtime.reload(); return; }
   }
 }
 

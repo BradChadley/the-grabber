@@ -82,7 +82,7 @@ public static partial class MyBrowser
         return Text("manifest.json").Replace("@KEY@", Key).Replace("@VERSION@", Version).Replace("@HOSTS@", hosts);
     }
     /// <summary>The extension's own version: it goes up only when something in it changed, so it is only then loaded anew.</summary>
-    public const string Version = "1.0";
+    public const string Version = "1.1";
 
     /// <summary>
     /// The extension's folder, the bridge, and the browsers' note of where the bridge is (for this Windows user only).
@@ -163,6 +163,8 @@ public static partial class MyBrowser
         public int From;
         /// <summary>When it was put in, or its icon pressed: then the user means this profile.</summary>
         public long WantedAt;
+        /// <summary>It was the icon, which only the user presses.</summary>
+        public bool Pressed;
         public HashSet<string> Sites = [];
         public readonly SemaphoreSlim Writing = new(1);
         public readonly Dictionary<int, TaskCompletionSource<JsonElement>> Asked = [];
@@ -178,6 +180,8 @@ public static partial class MyBrowser
     /// on. One that merely happens to be open is not: it may be another account.
     /// </summary>
     public static void Adopt(string source) { lock (links) { adopting = source; since = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(); } }
+    /// <summary>The connected profile is the one after all: the steps wait for no other. False when it has gone meanwhile.</summary>
+    public static bool Accept(string source) { lock (links) { if (!links.Any(l => Source(l.Browser) == source)) return false; adopting = ""; return true; } }
     /// <summary>The profile the steps asked for has been taken.</summary>
     public static bool Adopted(string source) { lock (links) return adopting != source; }
     /// <summary>When the steps came into view: only what is done from then on says which profile is meant.</summary>
@@ -258,7 +262,8 @@ public static partial class MyBrowser
                     {
                         link.Browser = browser; link.Profile = profile; link.Version = Word(m, "hello"); link.Sites = sites;
                         link.WantedAt = m.TryGetProperty("wanted", out var when) && when.ValueKind == JsonValueKind.Number && when.TryGetInt64(out long ms) ? ms : 0;
-                        if (adopting == source && link.WantedAt >= since && DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - link.WantedAt < 600000 && link.Version == Version) { adopting = ""; Paired[source] = profile; link.WantedAt = 0; taken = true; }
+                        link.Pressed = m.TryGetProperty("pressed", out var icon) && icon.ValueKind == JsonValueKind.True;
+                        if (adopting == source && link.WantedAt >= since && !(!link.Pressed && renewed.TryGetValue(browser + profile, out long told) && link.WantedAt - told is >= 0 and < 30000) && DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - link.WantedAt < 600000 && link.Version == Version) { adopting = ""; Paired[source] = profile; link.WantedAt = 0; taken = true; }
                         used = Paired.GetValueOrDefault(source) == profile && link.Version == Version;
                         first = used && !links.Contains(link);
                         // (Another one of it there, from before its extension was loaded anew, is the older.)
@@ -270,7 +275,7 @@ public static partial class MyBrowser
                     if (taken) await SendAsync(link, Message("taken"));
                     if (replaced) Gone?.Invoke(source);
                     // An older one loads itself anew from its folder, where the newer one was just put; once, whatever comes of it.
-                    if (link.Version != Version) { if (renewed.Add(browser + profile)) await SendAsync(link, Message("reload")); else Old?.Invoke(source); continue; }
+                    if (link.Version != Version) { if (renewed.TryAdd(browser + profile, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds())) await SendAsync(link, Message("reload")); else Old?.Invoke(source); continue; }
                     if (used) Connected?.Invoke(source);
                 }
                 else if (m.TryGetProperty("id", out var id) && id.TryGetInt32(out int n)) 
@@ -309,7 +314,8 @@ public static partial class MyBrowser
     }
     private static async Task<bool> OnlyClosed(string source) { Task<bool>? t; lock (links) why.TryGetValue(source, out t); return t is not null && await t; }
     private static bool Used(Link link) { lock (links) return links.Contains(link); }
-    private static readonly HashSet<string> renewed = [];
+    /// <summary>Profiles whose extension was told to load itself anew, and when: what that stirs up in it is not the user's doing.</summary>
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, long> renewed = [];
     private static string Word(JsonElement m, string name) => m.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() ?? "" : "";
 
     private static byte[] Message(string op, int id = 0, string? site = null, string? url = null, string? name = null)
