@@ -75,7 +75,7 @@ public partial class MainWindow : Window
         // Only after the list has been written for the last time, and only if that worked: otherwise the version waits
         // for the next close, and nothing is lost.
         bool restart = false;
-        vm.CopyWanted += async text => { try { if (Clipboard is { } c) await c.SetTextAsync(text); } catch (Exception) { } };
+        vm.Copy = async text => { try { if (Clipboard is not { } c) return false; await c.SetTextAsync(text); return true; } catch (Exception) { return false; } };
         vm.SetupShown += () => { if (settingsOpen) ShowSettings(false); Scroller.Offset = default; };
         vm.FrontWanted += () => { if (!Demo.Checking && TryGetPlatformHandle()?.Handle is { } handle) Native.BringUp(handle); };
         vm.RestartWanted += () => { restart = true; Close(); };
@@ -255,7 +255,7 @@ public partial class MainWindow : Window
         }
         menu.ShowAt(anchor);
     }
-    private void CopyAddressClick(object? sender, RoutedEventArgs e) => vm.CopyAddress();
+    private void GoThereClick(object? sender, RoutedEventArgs e) => vm.GoThere();
     private void CopyFolderClick(object? sender, RoutedEventArgs e) => vm.CopyFolder();
     private void SayThereClick(object? sender, RoutedEventArgs e) => vm.SayThere();
     private void CancelSetupClick(object? sender, RoutedEventArgs e) => vm.CancelSetup();
@@ -629,6 +629,7 @@ internal static class Demo
         async Task<string> Hand(string what) { string n = (++turn) + (again ? "b" : "a"), did = Path.Combine(box, "did-" + n); File.WriteAllText(Path.Combine(box, "want.part"), n + " " + what); File.Move(Path.Combine(box, "want.part"), Path.Combine(box, "want-" + n)); return await Until(() => File.Exists(did), 60) ? File.ReadAllText(did) : "the hand did not come"; }
         async Task Read(string l) { vm.Clear(); await Task.Delay(300); vm.LinkText = l; await Until(() => vm.HasError || vm.HasInfo, 60); }
         string Say() => $"card {vm.HasInfo}{vm.SignedText} | error {vm.HasError} | open {vm.CanOpen} {vm.SignWord} | setting up {vm.SettingUp} | waiting {vm.Signing} {vm.SigningText} | {vm.Error}";
+        vm.Copy = _ => Task.FromResult(true);   // the clipboard is the user's, on whatever desktop this runs
         var t = System.Diagnostics.Stopwatch.StartNew();
         if (again)
         {
@@ -640,7 +641,7 @@ internal static class Demo
         await Read(page); Note("1 a site wants a sign-in | " + Say()); Snap("wants");
         if (my == "my-chrome") vm.OpenSignIn(); else vm.SetSignIn(my, here: true); await Until(() => vm.SettingUp, 10); await Task.Delay(900); Snap("setup");
         Note("2 pressed | " + Say() + $" | in the folder: {string.Join(", ", Directory.GetFiles(MyBrowser.Extension).Select(Path.GetFileName))}");
-        Note($"2 on a blank tab: there {vm.SetupThere}"); bool there = false; _ = Task.Run(async () => { await Until(() => vm.SetupThere, 40); there = vm.SetupThere; });
+        int before2 = int.Parse((await Hand("count")).Split(' ')[0]); vm.GoThere(); await Task.Delay(3500); Note($"2 browsers before the address is pressed: {before2}, on the new tab: there {vm.SetupThere}"); bool there = false; _ = Task.Run(async () => { await Until(() => vm.SetupThere, 40); there = vm.SetupThere; });
         Note("2 the hand: " + await Hand("install " + page)); Note($"2 the steps came once it was on its extensions page: {there}, clipboard word: {vm.FolderWord}");
         Note($"3 connected: {await Until(() => vm.SetupDone, 30)}"); await Task.Delay(500); Snap("done");
         Note($"3 and the link read itself: {await Until(() => vm.HasInfo, 60)} | " + Say() + $" | Settings: {vm.SignInText} | {vm.MySitesText}");

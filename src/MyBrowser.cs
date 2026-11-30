@@ -415,6 +415,11 @@ public static partial class MyBrowser
         }
         finally { waking.Release(); }
     }
+    /// <summary>
+    /// A new tab with nothing in its address bar and the cursor there (measured: Chrome and Brave open a window for it,
+    /// Edge a tab). Not about:blank: that stands in the bar, and what is pasted would land behind it.
+    /// </summary>
+    public static void NewTab(string source) => Start(source, (BrowserOf(source) == "edge" ? "edge" : "chrome") + "://newtab/");
     /// <summary>Opens an address in the user's own browser, as a click on a link would.</summary>
     public static void Start(string source, string address)
     {

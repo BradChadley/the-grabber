@@ -2109,16 +2109,47 @@ public sealed class MainViewModel : Observable
     public string SetupTitle { get => setupTitle; private set => Set(ref setupTitle, value); }
     public string SetupAddress { get => setupAddress; private set => Set(ref setupAddress, value); }
     public string SetupLandedText { get => setupLanded; private set => Set(ref setupLanded, value); }
-    private string copyWord = "Copied", folderWord = "Copy its address"; public string CopyWord { get => copyWord; private set => Set(ref copyWord, value); }
+    private string folderWord = "Copy its address";
     public string FolderWord { get => folderWord; private set => Set(ref folderWord, value); }
     private const string AlreadyThere = "Already in your list? Press its icon beside the address bar, in the puzzle menu";
     private string setupNote = AlreadyThere; public string SetupNote { get => setupNote; private set => Set(ref setupNote, value); }
-    public event Action<string>? CopyWanted;
+    /// <summary>Puts text on the clipboard; false when Windows would not take it.</summary>
+    public Func<string, Task<bool>>? Copy;
     /// <summary>The steps are in view in the window: Settings makes room for them.</summary>
     public event Action? SetupShown;
     public string SetupFolder => MyBrowser.Extension;
-    public void CopyAddress() { if (setupOf is not { } s) return; CopyWanted?.Invoke(MyBrowser.Address(MyBrowser.BrowserOf(s))); CopyWord = "Copied"; FolderWord = "Copy its address"; }
-    public void CopyFolder() { CopyWanted?.Invoke(MyBrowser.Extension); FolderWord = "Copied"; CopyWord = "Copy"; }
+    /// <summary>
+    /// The address, pressed: a browser lets no program open this page, so the address goes on the clipboard and a new tab
+    /// comes up, ready for it to be pasted. Not without it: what was on the clipboard before would be pasted there instead.
+    /// </summary>
+    public async void GoThere()
+    {
+        if (setupOf is not { } s || Demo.On) return;
+        int turn = setupTurn;
+        try
+        {
+            bool copied = Copy is not null && await Copy(MyBrowser.Address(MyBrowser.BrowserOf(s)));
+            if (setupOf != s || turn != setupTurn || setupDone || closing) return;
+            SetupUncopied = !copied;
+            if (!copied) return;
+            FolderWord = "Copy its address"; folderGiven = false;
+            // A page that is still there from before is not an arrival: it has to be left first (a moment, by the new tab).
+            leaving = MyBrowser.OnExtensions(s) ? Environment.TickCount64 + 2500 : 0;
+            MyBrowser.NewTab(s);
+        }
+        catch (EngineException e) { if (setupOf == s && turn == setupTurn) { EndSetup(); Fail(e.Message); CanSignIn = true; } }
+        catch (Exception) { if (setupOf == s && turn == setupTurn) SetupUncopied = true; }
+    }
+    private bool setupUncopied, folderGiven; private long leaving;
+    /// <summary>The address could not be put on the clipboard: there is nothing to paste yet.</summary>
+    public bool SetupUncopied { get => setupUncopied; private set { if (Set(ref setupUncopied, value)) Raise(nameof(SetupKeys)); } }
+    public bool SetupKeys => !setupThere && !setupUncopied;
+    public async void CopyFolder()
+    {
+        folderGiven = true;
+        try { FolderWord = Copy is not null && await Copy(MyBrowser.Extension) ? "Copied" : "Copy its address"; }
+        catch (Exception) { FolderWord = "Copy its address"; }
+    }
     private async void BeginSetup(string source, string? link = null)
     {
         if (closing) return;
@@ -2135,8 +2166,6 @@ public sealed class MainViewModel : Observable
             if (setupOf != source || turn != setupTurn) return;
             MyBrowser.Listen();
             if (setupDone || closing) return;
-            // Already there, and said so meanwhile: the folder is on the clipboard and no tab is wanted.
-            if (!setupThere) { CopyAddress(); MyBrowser.Start(source, "about:blank"); }
             setupTimer.Start();
         }
         catch (EngineException e) { if (setupOf == source && turn == setupTurn) { EndSetup(); Fail(e.Message); CanSignIn = true; } }
@@ -2145,7 +2174,7 @@ public sealed class MainViewModel : Observable
     // One step at a time: what is to be dropped on the browser's extensions page is not there before that page is.
     private bool setupThere, setupLive, setupSaid;
     /// <summary>The browser was on its extensions page: the steps to be done there are in view.</summary>
-    public bool SetupThere { get => setupThere; private set { if (Set(ref setupThere, value)) Raise(nameof(SetupGoing)); } }
+    public bool SetupThere { get => setupThere; private set { if (Set(ref setupThere, value)) { Raise(nameof(SetupGoing)); Raise(nameof(SetupKeys)); } } }
     public bool SetupGoing => !setupThere;
     /// <summary>It is there now: the tile can be dragged. On any other page it would only be opened as a folder.</summary>
     public bool SetupLive { get => setupLive; private set { if (!Set(ref setupLive, value)) return; Raise(nameof(SetupTileShare)); Raise(nameof(SetupAway)); } }
@@ -2155,12 +2184,14 @@ public sealed class MainViewModel : Observable
     private void SetupTick()
     {
         if (setupOf is not { } s || setupDone || closing) { setupTimer.Stop(); return; }
-        SetupSee(MyBrowser.OnExtensions(s));
+        bool there = MyBrowser.OnExtensions(s);
+        if (!there || Environment.TickCount64 > leaving) leaving = 0;
+        SetupSee(there && leaving == 0);
     }
     private void SetupSee(bool there)
     {
         // The folder's address is the next thing to paste, so it is on the clipboard by the time it is.
-        if (there && !setupThere && !Demo.On) CopyFolder();
+        if (there && !folderGiven && !Demo.On) CopyFolder();
         if (there) { SetupThere = true; if (setupSaid) { setupSaid = false; Raise(nameof(SetupAwayText)); } }
         SetupLive = there;
         Raise(nameof(SetupAway));
@@ -2170,7 +2201,7 @@ public sealed class MainViewModel : Observable
     {
         // It brings the steps into view; the tile still waits to see the page itself, and Load unpacked works without.
         setupSaid = true; Raise(nameof(SetupAwayText));
-        if (!setupThere) { SetupThere = true; if (!Demo.On) CopyFolder(); }
+        if (!setupThere) { SetupThere = true; if (!Demo.On && !folderGiven) CopyFolder(); }
         Raise(nameof(SetupAway));
     }
     public string SetupAwayText => setupSaid ? "Use Load unpacked instead" : "Go back to that page to drag";
@@ -2180,7 +2211,8 @@ public sealed class MainViewModel : Observable
         setupOf = source;
         string name = MyBrowser.Named(source);
         SetupTitle = name; SetupAddress = MyBrowser.Address(MyBrowser.BrowserOf(source)); SetupLandedText = $"{name} is connected";
-        CopyWord = "Copied"; FolderWord = "Copy its address"; SetupNote = AlreadyThere; SetupDone = false;
+        FolderWord = "Copy its address"; SetupNote = AlreadyThere; SetupDone = false;
+        SetupUncopied = folderGiven = false; leaving = 0;
         setupSaid = false; SetupThere = SetupLive = false; Raise(nameof(SetupAway)); Raise(nameof(SetupAwayText));
         if (HasError) { setupHid = true; setupWants = CanSignIn; }
         HasError = false; SettingUp = true;

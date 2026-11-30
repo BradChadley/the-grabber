@@ -246,15 +246,16 @@
                       <Grid ColumnDefinitions="30,*,Auto">
                         <TextBlock Text="1" Foreground="{StaticResource Loud}" FontWeight="SemiBold" VerticalAlignment="Center" IsVisible="{Binding SetupGoing}" />
                         <Path Data="M2.5,8.5 L6.3,12.2 L13.5,4" Stroke="{StaticResource Ok}" StrokeThickness="1.8" StrokeLineCap="Round" StrokeJoin="Round" Width="16" Height="16" HorizontalAlignment="Left" VerticalAlignment="Center" IsVisible="{Binding SetupThere}" />
-                        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="7" VerticalAlignment="Center">
-                          <TextBlock Text="Go to" /><TextBlock Classes="muted" Text="{Binding SetupAddress}" /><TextBlock Text="paste it, press Enter" IsVisible="{Binding SetupGoing}" />
+                        <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                          <TextBlock Text="Click" Margin="0,0,7,0" VerticalAlignment="Center" IsVisible="{Binding SetupGoing}" />
+                          <Button Classes="link main" Click="GoThereClick" Padding="0,6" Margin="0" AutomationProperties.Name="{Binding SetupAddress}" ToolTip.Tip="Copies the address and opens a new tab to paste it into">
+                            <TextBlock Text="{Binding SetupAddress}" FontSize="15" TextDecorations="Underline" />
+                          </Button>
+                          <TextBlock Text="then" Margin="7,0,9,0" VerticalAlignment="Center" IsVisible="{Binding SetupKeys}" />
+                          <Border Classes="key" IsVisible="{Binding SetupKeys}"><TextBlock Text="Ctrl V" /></Border>
+                          <Border Classes="key" Margin="6,0,0,0" IsVisible="{Binding SetupKeys}"><TextBlock Text="Enter" /></Border>
+                          <TextBlock Classes="bad" Text="It could not be copied. Click it again" Margin="10,0,0,0" VerticalAlignment="Center" IsVisible="{Binding SetupUncopied}" />
                         </StackPanel>
-                        <Button Grid.Column="2" Classes="link main" Click="CopyAddressClick" Margin="0,0,-8,0" AutomationProperties.Name="Copy the address">
-                          <StackPanel Orientation="Horizontal" Spacing="7">
-                            <Path Data="M5.5,5.5 H13.5 V13.5 H5.5 Z M3,10.5 H2.5 V2.5 H10.5 V3" Stroke="{StaticResource Loud}" StrokeThickness="1.4" StrokeLineCap="Round" StrokeJoin="Round" Width="16" Height="16" VerticalAlignment="Center" />
-                            <TextBlock Text="{Binding CopyWord}" VerticalAlignment="Center" />
-                          </StackPanel>
-                        </Button>
                       </Grid>
                     </Border>
                     <l:Reveal IsOpen="{Binding SetupThere}" Veil="{StaticResource Card}">
