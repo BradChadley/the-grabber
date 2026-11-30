@@ -446,6 +446,45 @@ public static partial class MyBrowser
         return text.ToString();
     }
 
+    // ---- is the browser on its extensions page? -------------------------------------------------------------------
+
+    [LibraryImport("user32.dll")] private static unsafe partial int EnumWindows(delegate* unmanaged<nint, nint, int> each, nint param);
+    [LibraryImport("user32.dll")] private static partial uint GetWindowThreadProcessId(nint window, out uint pid);
+    [LibraryImport("user32.dll")] private static partial int IsWindowVisible(nint window);
+    [LibraryImport("user32.dll")] private static unsafe partial int GetWindowTextW(nint window, char* text, int room);
+    [LibraryImport("user32.dll")] private static unsafe partial int GetClassNameW(nint window, char* text, int room);
+    [LibraryImport("user32.dll")] private static partial int IsIconic(nint window);
+    [LibraryImport("user32.dll")] private static partial int GetWindowLongW(nint window, int what);
+    private static string pageExe = "";
+    private static bool onPage;
+    [UnmanagedCallersOnly]
+    private static unsafe int EachWindow(nint window, nint _)
+    {
+        // Windows come topmost first: the first that is the browser's own (not a dialog, not a picture held on top of all,
+        // not put away) is the one the user was in last, and it alone decides. Another profile's window does not.
+        const string Extensions = "Extensions", Class = "Chrome_WidgetWin_1";
+        char* text = stackalloc char[32];
+        if (IsWindowVisible(window) == 0 || IsIconic(window) != 0 || (GetWindowLongW(window, -20) & 0x88) != 0 || GetWindowLongW(window, -16) < 0) return 1;   // topmost, a tool window, or a popup such as "Restore pages?"
+        int n = GetClassNameW(window, text, 32);
+        if (!new ReadOnlySpan<char>(text, n).SequenceEqual(Class)) return 1;
+        if ((n = GetWindowTextW(window, text, 32)) == 0) return 1;
+        if (GetWindowThreadProcessId(window, out uint pid) == 0 || PathOf((int)pid) is not { } path || !path.Equals(pageExe, StringComparison.OrdinalIgnoreCase)) return 1;
+        var title = new ReadOnlySpan<char>(text, n);
+        onPage = title.StartsWith(Extensions) && n >= Extensions.Length + 3 && (title[Extensions.Length..].StartsWith(" - ") || title[Extensions.Length..].StartsWith(" and "));
+        return 0;
+    }
+    /// <summary>
+    /// The browser window the user was in last shows the extensions page, as far as the window's title says (English
+    /// ones; elsewhere the user says so). Looked at only while the steps are in view, and nothing of it is kept.
+    /// </summary>
+    public static unsafe bool OnExtensions(string source)
+    {
+        if (OwnBrowser.Exe(BrowserOf(source)) is not { } exe) return false;
+        pageExe = Path.GetFullPath(exe); onPage = false;
+        EnumWindows(&EachWindow, 0);
+        return onPage;
+    }
+
     // ---- messages: four bytes of length, then the text, as the browsers themselves do it --------------------------
 
     private const int MostBytes = 8 << 20;

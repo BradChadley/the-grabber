@@ -257,6 +257,7 @@ public partial class MainWindow : Window
     }
     private void CopyAddressClick(object? sender, RoutedEventArgs e) => vm.CopyAddress();
     private void CopyFolderClick(object? sender, RoutedEventArgs e) => vm.CopyFolder();
+    private void SayThereClick(object? sender, RoutedEventArgs e) => vm.SayThere();
     private void CancelSetupClick(object? sender, RoutedEventArgs e) => vm.CancelSetup();
     private void MySitesClick(object? sender, RoutedEventArgs e)
     {
@@ -281,6 +282,7 @@ public partial class MainWindow : Window
         var d = e.GetPosition(this) - start.GetPosition(this);
         if (Math.Abs(d.X) + Math.Abs(d.Y) < 6) return;
         tile = null;
+        if (!vm.SetupLive) return;
         try
         {
             if (await StorageProvider.TryGetFolderFromPathAsync(vm.SetupFolder) is not { } folder) return;
@@ -638,7 +640,8 @@ internal static class Demo
         await Read(page); Note("1 a site wants a sign-in | " + Say()); Snap("wants");
         if (my == "my-chrome") vm.OpenSignIn(); else vm.SetSignIn(my, here: true); await Until(() => vm.SettingUp, 10); await Task.Delay(900); Snap("setup");
         Note("2 pressed | " + Say() + $" | in the folder: {string.Join(", ", Directory.GetFiles(MyBrowser.Extension).Select(Path.GetFileName))}");
-        Note("2 the hand: " + await Hand("install " + page));
+        Note($"2 on a blank tab: there {vm.SetupThere}"); bool there = false; _ = Task.Run(async () => { await Until(() => vm.SetupThere, 40); there = vm.SetupThere; });
+        Note("2 the hand: " + await Hand("install " + page)); Note($"2 the steps came once it was on its extensions page: {there}, clipboard word: {vm.FolderWord}");
         Note($"3 connected: {await Until(() => vm.SetupDone, 30)}"); await Task.Delay(500); Snap("done");
         Note($"3 and the link read itself: {await Until(() => vm.HasInfo, 60)} | " + Say() + $" | Settings: {vm.SignInText} | {vm.MySitesText}");
         t.Restart(); await Read(page + "&2"); Note($"4 the next link: {t.ElapsedMilliseconds} ms | " + Say());

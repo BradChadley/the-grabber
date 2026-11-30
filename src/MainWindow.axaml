@@ -244,9 +244,10 @@
                   <StackPanel>
                     <Border Classes="row set" BorderThickness="0" Padding="18,0">
                       <Grid ColumnDefinitions="30,*,Auto">
-                        <TextBlock Text="1" Foreground="{StaticResource Loud}" FontWeight="SemiBold" VerticalAlignment="Center" />
+                        <TextBlock Text="1" Foreground="{StaticResource Loud}" FontWeight="SemiBold" VerticalAlignment="Center" IsVisible="{Binding SetupGoing}" />
+                        <Path Data="M2.5,8.5 L6.3,12.2 L13.5,4" Stroke="{StaticResource Ok}" StrokeThickness="1.8" StrokeLineCap="Round" StrokeJoin="Round" Width="16" Height="16" HorizontalAlignment="Left" VerticalAlignment="Center" IsVisible="{Binding SetupThere}" />
                         <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="7" VerticalAlignment="Center">
-                          <TextBlock Text="Paste" /><TextBlock Classes="muted" Text="{Binding SetupAddress}" /><TextBlock Text="in the new tab, press Enter" />
+                          <TextBlock Text="Go to" /><TextBlock Classes="muted" Text="{Binding SetupAddress}" /><TextBlock Text="paste it, press Enter" IsVisible="{Binding SetupGoing}" />
                         </StackPanel>
                         <Button Grid.Column="2" Classes="link main" Click="CopyAddressClick" Margin="0,0,-8,0" AutomationProperties.Name="Copy the address">
                           <StackPanel Orientation="Horizontal" Spacing="7">
@@ -256,44 +257,70 @@
                         </Button>
                       </Grid>
                     </Border>
-                    <Border Classes="row set" Padding="18,0">
-                      <Grid ColumnDefinitions="30,*,Auto">
-                        <TextBlock Text="2" Foreground="{StaticResource Loud}" FontWeight="SemiBold" VerticalAlignment="Center" />
-                        <TextBlock Grid.Column="1" Text="Switch on Developer mode there" VerticalAlignment="Center" />
-                        <Border Grid.Column="2" Width="34" Height="18" CornerRadius="9" Background="{StaticResource Loud}" AutomationProperties.AccessibilityView="Raw"><Ellipse Width="12" Height="12" Fill="{StaticResource OnLoud}" HorizontalAlignment="Right" Margin="0,0,3,0" /></Border>
-                      </Grid>
-                    </Border>
-                    <Border Classes="row set" Padding="18,16">
-                      <StackPanel Spacing="16">
-                        <Grid ColumnDefinitions="30,*">
-                          <TextBlock Text="3" Foreground="{StaticResource Loud}" FontWeight="SemiBold" VerticalAlignment="Center" />
-                          <TextBlock Grid.Column="1" Text="Drag this onto that page" VerticalAlignment="Center" />
-                        </Grid>
-                        <Border Classes="tile" Name="SetupTile" HorizontalAlignment="Center" Width="168" Height="96" CornerRadius="12" Background="{StaticResource Card2}" Cursor="Hand"
-                                PointerPressed="TilePressed" PointerMoved="TileMoved" PointerReleased="TileReleased" AutomationProperties.Name="The extension's folder, to drag">
-                          <Panel>
-                            <Rectangle RadiusX="12" RadiusY="12" Stroke="{StaticResource LineHot}" StrokeThickness="1.5" StrokeDashArray="4,3" />
-                            <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="9">
-                              <Path Data="M2.5,5 H5.6 C5,2 9,2 8.4,5 H11.5 V8 C14.5,7.4 14.5,11.4 11.5,10.8 V13.8 H2.5 Z" Stroke="{StaticResource Loud}" StrokeThickness="1.6" StrokeJoin="Round" Stretch="Uniform" Width="26" Height="26" HorizontalAlignment="Center" />
-                              <TextBlock Text="The Grabber" FontWeight="SemiBold" HorizontalAlignment="Center" />
-                            </StackPanel>
-                          </Panel>
+                    <l:Reveal IsOpen="{Binding SetupThere}" Veil="{StaticResource Card}">
+                      <StackPanel>
+                        <Border Classes="row set" Padding="18,0">
+                          <Grid ColumnDefinitions="30,*,Auto">
+                            <TextBlock Text="2" Foreground="{StaticResource Loud}" FontWeight="SemiBold" VerticalAlignment="Center" />
+                            <TextBlock Grid.Column="1" Text="Switch on Developer mode there" VerticalAlignment="Center" />
+                            <Border Grid.Column="2" Width="34" Height="18" CornerRadius="9" Background="{StaticResource Loud}" AutomationProperties.AccessibilityView="Raw"><Ellipse Width="12" Height="12" Fill="{StaticResource OnLoud}" HorizontalAlignment="Right" Margin="0,0,3,0" /></Border>
+                          </Grid>
                         </Border>
-                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Spacing="2">
-                          <TextBlock Classes="muted" Text="Or press Load unpacked there and paste the folder" FontSize="14" VerticalAlignment="Center" />
-                          <Button Classes="link" Content="{Binding FolderWord}" Click="CopyFolderClick" AutomationProperties.Name="Copy the folder's address" />
-                        </StackPanel>
-                        <TextBlock Classes="dim" FontSize="13" HorizontalAlignment="Center" Margin="0,-10,0,0" Text="{Binding SetupNote}" />
+                        <Border Classes="row set" Padding="18,18">
+                          <StackPanel Spacing="18">
+                            <Grid ColumnDefinitions="30,*">
+                              <TextBlock Text="3" Foreground="{StaticResource Loud}" FontWeight="SemiBold" VerticalAlignment="Center" />
+                              <TextBlock Grid.Column="1" Text="Give it The Grabber, either way" VerticalAlignment="Center" />
+                            </Grid>
+                            <Grid ColumnDefinitions="*,Auto,*">
+                              <StackPanel Spacing="10">
+                                <Border Classes="tile" Name="SetupTile" HorizontalAlignment="Center" Width="168" Height="96" CornerRadius="12" Background="{StaticResource Card2}" Cursor="Hand" IsHitTestVisible="{Binding SetupLive}"
+                                        PointerPressed="TilePressed" PointerMoved="TileMoved" PointerReleased="TileReleased" AutomationProperties.Name="The extension's folder, to drag">
+                                  <Panel Opacity="{Binding SetupTileShare}">
+                                    <Rectangle RadiusX="12" RadiusY="12" Stroke="{StaticResource LineHot}" StrokeThickness="1.5" StrokeDashArray="4,3" />
+                                    <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="9">
+                                      <Path Data="M2.5,5 H5.6 C5,2 9,2 8.4,5 H11.5 V8 C14.5,7.4 14.5,11.4 11.5,10.8 V13.8 H2.5 Z" Stroke="{StaticResource Loud}" StrokeThickness="1.6" StrokeJoin="Round" Stretch="Uniform" Width="26" Height="26" HorizontalAlignment="Center" />
+                                      <TextBlock Text="The Grabber" FontWeight="SemiBold" HorizontalAlignment="Center" />
+                                    </StackPanel>
+                                  </Panel>
+                                </Border>
+                                <Panel>
+                                  <TextBlock Classes="muted" FontSize="14" HorizontalAlignment="Center" Text="Drag it onto that page" IsVisible="{Binding SetupLive}" />
+                                  <TextBlock Classes="bad" FontSize="14" HorizontalAlignment="Center" Text="{Binding SetupAwayText}" IsVisible="{Binding SetupAway}" />
+                                </Panel>
+                              </StackPanel>
+                              <TextBlock Grid.Column="1" Classes="dim" Text="or" VerticalAlignment="Center" Margin="8,0" />
+                              <StackPanel Grid.Column="2" Spacing="10">
+                                <Border HorizontalAlignment="Center" Width="168" Height="96" CornerRadius="12" Background="{StaticResource Card2}">
+                                  <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="6">
+                                    <TextBlock Text="Load unpacked" FontWeight="SemiBold" HorizontalAlignment="Center" />
+                                    <Button Classes="link main" Click="CopyFolderClick" HorizontalAlignment="Center" AutomationProperties.Name="Copy the folder's address">
+                                      <StackPanel Orientation="Horizontal" Spacing="7">
+                                        <Path Data="M5.5,5.5 H13.5 V13.5 H5.5 Z M3,10.5 H2.5 V2.5 H10.5 V3" Stroke="{StaticResource Loud}" StrokeThickness="1.4" StrokeLineCap="Round" StrokeJoin="Round" Width="16" Height="16" VerticalAlignment="Center" />
+                                        <TextBlock Text="{Binding FolderWord}" VerticalAlignment="Center" />
+                                      </StackPanel>
+                                    </Button>
+                                  </StackPanel>
+                                </Border>
+                                <TextBlock Classes="muted" FontSize="14" HorizontalAlignment="Center" Text="Press it there, paste, Select Folder" />
+                              </StackPanel>
+                            </Grid>
+                            <TextBlock Classes="dim" FontSize="13" HorizontalAlignment="Center" Text="{Binding SetupNote}" />
+                          </StackPanel>
+                        </Border>
                       </StackPanel>
-                    </Border>
+                    </l:Reveal>
                   </StackPanel>
                 </Border>
-                <Button Classes="link" Click="CancelSetupClick" HorizontalAlignment="Center" Margin="0,10,0,0" AutomationProperties.Name="Cancel connecting">
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Spacing="10" Margin="0,10,0,0">
+                <Button Classes="link" Content="I'm there" Click="SayThereClick" IsVisible="{Binding SetupGoing}" ToolTip.Tip="The next steps come by themselves; press this if they do not" />
+                <Button Classes="link" Click="CancelSetupClick" AutomationProperties.Name="Cancel connecting">
                   <StackPanel Orientation="Horizontal" Spacing="7">
                     <Path Data="M1,1 L9,9 M9,1 L1,9" Stroke="{StaticResource Muted}" StrokeThickness="1.5" StrokeLineCap="Round" Width="10" Height="10" VerticalAlignment="Center" />
                     <TextBlock Text="Cancel" VerticalAlignment="Center" />
                   </StackPanel>
                 </Button>
+                </StackPanel>
               </StackPanel>
             </l:Reveal>
             <l:Reveal IsOpen="{Binding SetupDone}">

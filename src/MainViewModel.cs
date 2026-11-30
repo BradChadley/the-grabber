@@ -55,6 +55,7 @@ public sealed class MainViewModel : Observable
         forgetter.Tick += (_, _) => Forget();
         signInTimer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromSeconds(3) };
         signInTimer.Tick += (_, _) => SignInTick();
+        setupTimer.Tick += (_, _) => SetupTick();
         foreach (var s in saved.Items)
         {
             if (Items.Count >= FirstShown) { older.Add(s); continue; }
@@ -2110,7 +2111,7 @@ public sealed class MainViewModel : Observable
     public string SetupLandedText { get => setupLanded; private set => Set(ref setupLanded, value); }
     private string copyWord = "Copied", folderWord = "Copy its address"; public string CopyWord { get => copyWord; private set => Set(ref copyWord, value); }
     public string FolderWord { get => folderWord; private set => Set(ref folderWord, value); }
-    private const string AlreadyThere = "There already? Press its icon beside the address bar, in the puzzle menu";
+    private const string AlreadyThere = "Already in your list? Press its icon beside the address bar, in the puzzle menu";
     private string setupNote = AlreadyThere; public string SetupNote { get => setupNote; private set => Set(ref setupNote, value); }
     public event Action<string>? CopyWanted;
     /// <summary>The steps are in view in the window: Settings makes room for them.</summary>
@@ -2134,12 +2135,45 @@ public sealed class MainViewModel : Observable
             if (setupOf != source || turn != setupTurn) return;
             MyBrowser.Listen();
             if (setupDone || closing) return;
-            CopyAddress();
-            MyBrowser.Start(source, "about:blank");
+            // Already there, and said so meanwhile: the folder is on the clipboard and no tab is wanted.
+            if (!setupThere) { CopyAddress(); MyBrowser.Start(source, "about:blank"); }
+            setupTimer.Start();
         }
         catch (EngineException e) { if (setupOf == source && turn == setupTurn) { EndSetup(); Fail(e.Message); CanSignIn = true; } }
         catch (Exception) { if (setupOf == source && turn == setupTurn) { EndSetup(); Fail($"The Grabber could not prepare the connection to {name} in its own folder."); CanSignIn = true; } }
     }
+    // One step at a time: what is to be dropped on the browser's extensions page is not there before that page is.
+    private bool setupThere, setupLive, setupSaid;
+    /// <summary>The browser was on its extensions page: the steps to be done there are in view.</summary>
+    public bool SetupThere { get => setupThere; private set { if (Set(ref setupThere, value)) Raise(nameof(SetupGoing)); } }
+    public bool SetupGoing => !setupThere;
+    /// <summary>It is there now: the tile can be dragged. On any other page it would only be opened as a folder.</summary>
+    public bool SetupLive { get => setupLive; private set { if (!Set(ref setupLive, value)) return; Raise(nameof(SetupTileShare)); Raise(nameof(SetupAway)); } }
+    public double SetupTileShare => setupLive ? 1 : 0.35;
+    public bool SetupAway => setupThere && !setupLive;
+    private readonly DispatcherTimer setupTimer = new(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(350) };
+    private void SetupTick()
+    {
+        if (setupOf is not { } s || setupDone || closing) { setupTimer.Stop(); return; }
+        SetupSee(MyBrowser.OnExtensions(s));
+    }
+    private void SetupSee(bool there)
+    {
+        // The folder's address is the next thing to paste, so it is on the clipboard by the time it is.
+        if (there && !setupThere && !Demo.On) CopyFolder();
+        if (there) { SetupThere = true; if (setupSaid) { setupSaid = false; Raise(nameof(SetupAwayText)); } }
+        SetupLive = there;
+        Raise(nameof(SetupAway));
+    }
+    /// <summary>"I'm there": a browser whose window does not say so in English.</summary>
+    public void SayThere()
+    {
+        // It brings the steps into view; the tile still waits to see the page itself, and Load unpacked works without.
+        setupSaid = true; Raise(nameof(SetupAwayText));
+        if (!setupThere) { SetupThere = true; if (!Demo.On) CopyFolder(); }
+        Raise(nameof(SetupAway));
+    }
+    public string SetupAwayText => setupSaid ? "Use Load unpacked instead" : "Go back to that page to drag";
     private static string NoReply(string name) => $"{name} did not answer. If it opened another profile, open the one you connected and try again.";
     private void ShowSetup(string source)
     {
@@ -2147,10 +2181,11 @@ public sealed class MainViewModel : Observable
         string name = MyBrowser.Named(source);
         SetupTitle = name; SetupAddress = MyBrowser.Address(MyBrowser.BrowserOf(source)); SetupLandedText = $"{name} is connected";
         CopyWord = "Copied"; FolderWord = "Copy its address"; SetupNote = AlreadyThere; SetupDone = false;
+        setupSaid = false; SetupThere = SetupLive = false; Raise(nameof(SetupAway)); Raise(nameof(SetupAwayText));
         if (HasError) { setupHid = true; setupWants = CanSignIn; }
         HasError = false; SettingUp = true;
     }
-    private void EndSetup() { setupOf = null; setupLink = null; SettingUp = false; MyBrowser.Adopt(""); }
+    private void EndSetup() { setupTimer.Stop(); setupOf = null; setupLink = null; SettingUp = false; MyBrowser.Adopt(""); }
     private void BackToLink()
     {
         bool hid = setupHid; setupHid = false;
@@ -2233,7 +2268,7 @@ public sealed class MainViewModel : Observable
         Engine.SignIn = state == "my-settings" ? "my-chrome" : "";
         if (state == "my-settings") { saved.MyBrowsers.Add("my-chrome"); saved.MyMaySee.AddRange(MyBrowser.Sites.Select(s => "my-chrome|" + s)); Raise(nameof(SignInText)); RaiseMine(); return; }
         LinkText = "https://www.reddit.com/r/woodworking/comments/1abc"; IsReading = false;
-        if (state == "my-setup") { ShowSetup("my-chrome"); return; }
+        if (state is "my-setup" or "my-there" or "my-away") { ShowSetup("my-chrome"); if (state != "my-setup") { FolderWord = "Copied"; SetupSee(true); } if (state == "my-away") SetupSee(false); return; }
         if (state == "my-done") { ShowSetup("my-chrome"); SetupDone = true; return; }
         if (state == "my-asks") { WaitMine(new Mine("my-chrome", "reddit.com", false), "Chrome asks whether The Grabber may use your Reddit sign-in.", true); return; }
         if (state == "my-visit") readingWith = "my-chrome";
@@ -2524,7 +2559,7 @@ public sealed class MainViewModel : Observable
     /// </summary>
     public void Close()
     {
-        followTimer.Stop(); signInTimer.Stop(); looking?.Cancel();
+        followTimer.Stop(); signInTimer.Stop(); setupTimer.Stop(); looking?.Cancel();
         // Nothing can be taken back once the app is closed: every removal becomes final first, so its cleanup is in what is saved.
         foreach (var entry in undo.ToArray()) Forget(entry);
         closing = true;
