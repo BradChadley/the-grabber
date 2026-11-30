@@ -59,6 +59,17 @@ public sealed class Request
     public string? AddTo { get; set; }
     /// <summary>The download already failed once, the engine was brought up to date, and this is its one more try.</summary>
     public bool Retried { get; set; }
+    /// <summary>
+    /// A list of which not every video came: the ids already in its folder, which the next try leaves out. (Empty when
+    /// none came; null while no try has ended that way.)
+    /// </summary>
+    public string[]? Got { get; set; }
+    /// <summary>For such a list: how many videos it was to bring (0 when that was never said).</summary>
+    public int Total { get; set; }
+    /// <summary>A whole list: how many videos it held when it was read (0 for one read as a list of lists, or not at all).</summary>
+    public int Listed { get; set; }
+    /// <summary>Not its first try: its working folder was there already, or a try has just failed.</summary>
+    [System.Text.Json.Serialization.JsonIgnore] public bool Again { get; set; }
     public const int Best = 100000;
     /// <summary>The whole video's length in seconds, as read (0 when not known).</summary>
     public double Length { get; set; }
@@ -667,9 +678,9 @@ public static class Engine
         // A followed list's videos carry their own id in front while they are in the working folder (it comes off as they
         // land): two videos with one title and one place in the list can never be taken for each other.
         if (r.Marked) a[^1] = "%(id).40B" + IdEnd + "%(playlist_index&{} - |)s" + NameFor(r.Names).Replace(".180B", ".136B").Replace(".160B", ".116B").Replace(".170B", ".126B");
-        if (r.SignIn) a.AddRange(CookieArgs(signIn, r.Url, out cookies));
         if (RateLimit.Length > 0) a.AddRange(["--limit-rate", RateLimit]);
-        if (r.Items is { Length: > 0 }) a.AddRange(["--playlist-items", r.Items]);
+        // A later try goes by the ids alone: the places of a list can have shifted since they were picked.
+        if (r.Items is { Length: > 0 } && !((r.Got is { Length: > 0 } || r.Again) && r.Ids is { Length: > 0 } picks && picks.Sum(id => id.Length + 4) <= MostIdChars && picks.All(id => id.Length > 0))) a.AddRange(["--playlist-items", r.Items]);
         // The picked videos by their own ids as well (see Request.Ids). Very long lists skip this to keep the command line sane.
         // A link queued unread can turn out to be a plain file (a program, a zip): that is never fetched as if it were
         // a video. Both conditions go in one filter; two separate filters would mean either one is enough.
@@ -678,7 +689,22 @@ public static class Engine
             only += " & id~='^(" + string.Join('|', ids.Select(Regex.Escape)) + ")$'";
         // "Only the new ones" without its ids would be the whole list: never.
         else if (r.Adding) throw new EngineException("The new videos of this list could not be named. Paste the list again to take them.");
-        a.AddRange(["--match-filters", only]);
+        // What already came goes by its ids too. There can be more than a command line holds, so then the filter is in a
+        // file. (It is one filter: a second one would mean that either is enough.)
+        string[] got = r.Got ?? [];
+        // So does what an earlier try finished and is still here: its place in the list, and with it its name, can have changed.
+        if (r is { Again: true, Playlist: true, Followed: false, IsPart: false }) got = [.. got.Concat(ReadIds(stage).Where(p => File.Exists(Path.Combine(stage, p.Name))).Select(p => p.Id)).Distinct()];
+        if (got.Length > 0)
+        {
+            static string Plain(string id) => Regex.Escape(id).Replace("&", "\\&").Replace("'", "\\'");
+            only += " & id!~='^(" + string.Join('|', got.Select(Plain)) + ")$'";
+            string file = Path.Combine(stage, FilterFile);
+            File.WriteAllText(file, "# coding: utf-8\n--match-filters \"" + only.Replace("\\", "\\\\").Replace("\"", "\\\"") + "\"\n");
+            a.AddRange(["--config-locations", file]);
+        }
+        else a.AddRange(["--match-filters", only]);
+        // After everything above that can fail: the private copy of a cookies file must not be left behind.
+        if (r.SignIn) a.AddRange(CookieArgs(signIn, r.Url, out cookies));
         if (r.Height == 0)
         {
             a.AddRange(["-x", "-f", r.Type switch { "m4a" => "ba[ext=m4a]/ba/b", "opus" => "ba[acodec^=opus]/ba/b", _ => "ba/b" }]);
@@ -1113,20 +1139,36 @@ public static class Engine
     }
 
     private static bool Leftover(string path) => path.EndsWith(".part", StringComparison.OrdinalIgnoreCase) || path.EndsWith(".ytdl", StringComparison.OrdinalIgnoreCase)
-        || string.Equals(Path.GetFileName(path), StageMark, StringComparison.OrdinalIgnoreCase) || string.Equals(Path.GetFileName(path), IdsFile, StringComparison.OrdinalIgnoreCase);
+        || Path.GetFileName(path).ToLowerInvariant() is StageMark or IdsFile or GotFile or FilterFile;
 
     /// <summary>In a working folder: each finished video's id and file name, kept across pauses (see MainViewModel.Run).</summary>
     public const string IdsFile = ".ids";
+    /// <summary>In a working folder: the ids of a list's videos that are already in its folder, each with that folder.</summary>
+    private const string GotFile = ".got", FilterFile = ".filter";
+    /// <summary>Noted the moment a video has landed, so an app lost just then does not bring it a second time.</summary>
+    public static void NoteGot(string stage, string id, string place)
+    {
+        try { File.AppendAllLines(Path.Combine(stage, GotFile), [id + "\t" + place]); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+    }
+    public static List<(string Id, string Place)> ReadGot(string stage)
+    {
+        var got = new List<(string, string)>();
+        try { foreach (string line in File.ReadLines(Path.Combine(stage, GotFile))) if (line.Split('\t', 2) is [{ Length: > 0 } id, { Length: > 0 } place]) got.Add((id, place)); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+        return got;
+    }
     /// <summary>What ends the id in front of a followed list's file in the working folder.</summary>
     private const string IdEnd = "~~";
     /// <summary>The name such a file gets where it lands.</summary>
     private static string Bare(string name) => name.IndexOf(IdEnd, StringComparison.Ordinal) is > 0 and <= 40 and var at ? name[(at + IdEnd.Length)..] : name;
     /// <summary>The (id, file name) pairs a download has noted in its working folder.</summary>
-    public static List<(string Id, string Name)> ReadIds(string stage)
+    public static List<(string Id, string Name)> ReadIds(string stage, bool must = false)
     {
         var pairs = new List<(string, string)>();
         try { foreach (string line in File.ReadLines(Path.Combine(stage, IdsFile))) if (line.Split('\t', 2) is [{ Length: > 0 } id, { Length: > 0 } name]) pairs.Add((id, name)); }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+        // (With "must", only a file that is not there says that nothing was finished; one that cannot be read is trouble.)
+        catch (Exception e) when ((e is IOException or UnauthorizedAccessException) && (!must || e is FileNotFoundException or DirectoryNotFoundException)) { }
         return pairs;
     }
     public static void NoteIds(string stage, IEnumerable<(string Id, string Name)> pairs)
@@ -1144,7 +1186,7 @@ public static class Engine
     /// <paramref name="stop"/> is asked once, just before anything is made visible; after that the delivery is carried through.
     /// Returns what to open, or an error when nothing was made.
     /// </summary>
-    public static (string? File, long Bytes, string? Error) Deliver(Request r, string id, string? announced, string? listName, Func<bool> stop, List<(string From, string To)> moved, HashSet<string>? only = null, Action<string, string>? landed = null)
+    public static (string? File, long Bytes, string? Error) Deliver(Request r, string id, string? announced, string? listName, Func<bool> stop, List<(string From, string To)> moved, HashSet<string>? only = null, Action<string, string>? landed = null, string? into = null, bool keep = false)
     {
         const string nothing = "The engine finished but made no file.";
         if (!OwnsStage(r, id)) return (null, 0, nothing);
@@ -1158,18 +1200,28 @@ public static class Engine
         if (listName is not null)
         {
             string target = Path.Combine(r.Dir, Clean(listName));
-            // A followed list's videos leave one by one, each noted the moment it has landed, and only those the engine
-            // finished: whatever a failed video left half-made stays behind in the working folder and goes with it.
+            // A followed list's videos, and those of a list that did not all come, leave one by one, each noted the moment
+            // it has landed, and only those the engine finished: whatever a failed video left half-made stays behind in
+            // the working folder. It goes with that folder, or (keep) waits there for the next try to carry on from.
             if (only is not null)
             {
-                string place = r.AddTo is { } before && TryFolder(before, r.Dir) is { } known ? known : NewFolder(target);
-                foreach (string from in made)
+                bool fresh = false;   // (an empty folder is the only kind Directory.Delete takes)
+                string New() { fresh = true; return NewFolder(target); }
+                string place = into is not null && TryFolder(into, r.Dir) is { } own ? own : r.AddTo is { } before && TryFolder(before, r.Dir) is { } known ? known : New();
+                // A folder just made for nothing (the first file could not be moved) does not stay: the next try would make "(2)".
+                try
                 {
-                    string to = MoveFree(from, Path.Combine(place, r.Marked ? Bare(Path.GetFileName(from)) : Path.GetFileName(from)), folder: false);
-                    lock (moved) moved.Add((Path.GetFileName(from), to));
-                    landed?.Invoke(Path.GetFileName(from), place);
+                    foreach (string from in made)
+                    {
+                        // A later try, and the very file is there already (another row of this list brought it meanwhile): no "(2)" of it.
+                        if (into is not null && Twin(from, place) is { } twin) { File.Delete(from); lock (moved) moved.Add((Path.GetFileName(from), twin)); landed?.Invoke(Path.GetFileName(from), place); continue; }
+                        string to = MoveFree(from, Path.Combine(place, r.Marked ? Bare(Path.GetFileName(from)) : Path.GetFileName(from)), folder: false);
+                        lock (moved) moved.Add((Path.GetFileName(from), to));
+                        landed?.Invoke(Path.GetFileName(from), place);
+                    }
                 }
-                DeleteStage(r, id);
+                catch (Exception) when (fresh) { try { Directory.Delete(place); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { } throw; }
+                if (!keep) DeleteStage(r, id);
                 return (place, 0, null);
             }
             // The new videos of a list taken before go in beside the old ones, each under a free name: only into the
@@ -1203,6 +1255,34 @@ public static class Engine
         if (made.Count > 1) return (r.Dir, 0, null);
         main ??= largest;
         return (main, main is not null && File.Exists(main) ? new FileInfo(main).Length : 0, null);
+    }
+
+    /// <summary>The same file where it is to land: under its own name or the free name it got there ("Title (2).mp4").</summary>
+    private static string? Twin(string from, string place)
+    {
+        string stem = Path.GetFileNameWithoutExtension(from), ext = Path.GetExtension(from);
+        try
+        {
+            return Directory.EnumerateFiles(place).FirstOrDefault(f => string.Equals(Path.GetExtension(f), ext, StringComparison.OrdinalIgnoreCase)
+                && Path.GetFileNameWithoutExtension(f) is var name && name.StartsWith(stem, StringComparison.OrdinalIgnoreCase)
+                && Regex.IsMatch(name[stem.Length..], @"^( \(\d+\))?$") && Same(from, f));
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return null; }
+    }
+
+    /// <summary>Two files with the very same contents.</summary>
+    private static bool Same(string one, string two)
+    {
+        try
+        {
+            if (!File.Exists(two) || new FileInfo(one).Length != new FileInfo(two).Length) return false;
+            using var a = File.OpenRead(one); using var b = File.OpenRead(two);
+            byte[] x = new byte[1 << 16], y = new byte[1 << 16];
+            for (int n; (n = a.ReadAtLeast(x, x.Length, throwOnEndOfStream: false)) > 0;)
+                if (b.ReadAtLeast(y, y.Length, throwOnEndOfStream: false) != n || !x.AsSpan(0, n).SequenceEqual(y.AsSpan(0, n))) return false;
+            return true;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return false; }
     }
 
     /// <summary>Makes a folder under the wanted name, or the next free one.</summary>

@@ -75,7 +75,14 @@ public sealed class DownloadItem : Observable
     public int Quiet;
 
     private string title = ""; public string Title { get => title; set => Set(ref title, value); }
-    private string meta = ""; public string Meta { get => meta; private set => Set(ref meta, value); }
+    private string meta = ""; public string Meta { get => said is null ? meta : (Word.Length > 0 ? " · " : "") + said; private set { if (meta == value) return; meta = value; if (said is null) Raise(nameof(Meta)); } }
+    /// <summary>Something just done with the row (its file copied), said in the place of its details for a moment.</summary>
+    private string? said; private int saying;
+    public void Say(string text)
+    {
+        int turn = ++saying; said = text; Raise(nameof(Meta));
+        Avalonia.Threading.DispatcherTimer.RunOnce(() => { if (turn != saying) return; said = null; Raise(nameof(Meta)); }, TimeSpan.FromSeconds(5));
+    }
     private string word = ""; public string Word { get => word; private set => Set(ref word, value); }
     private double fraction; public double Fraction { get => fraction; set { if (Set(ref fraction, value)) Raise(nameof(Bar)); } }
     private Bitmap? thumb; public Bitmap? Thumb { get => thumb; set => Set(ref thumb, value); }
@@ -150,6 +157,8 @@ public sealed class DownloadItem : Observable
     public string? Announced { get { lock (gate) return announced; } }
     /// <summary>The link turned out to be a list of videos; its name, once the engine has said it.</summary>
     public string? ListName { get { lock (gate) return listName; } }
+    /// <summary>How many videos the engine said there are (0 when it never did).</summary>
+    public int Count { get { lock (gate) return count; } }
     public bool IsList { get { lock (gate) return count > 1 || listName is { Length: > 0 }; } }
 
     public void Feed(string line)
@@ -294,11 +303,11 @@ public sealed class DownloadItem : Observable
             ItemState.Paused => ("Resume", "Cancel"),
             _ => ("Pause", "Cancel"),
         };
-        Word = state switch { ItemState.Done => "Done", ItemState.Failed => "Did not work", _ => "" };
+        Word = state switch { ItemState.Done => "Done", ItemState.Failed => Req.Got is not { Length: > 0 and var got } ? "Did not work" : Req.Total > got ? $"{got} of {Req.Total} came" : "Not all came", _ => "" };
         switch (state)
         {
             case ItemState.Queued: Meta = WaitNote ?? (line > 1 ? $"Waiting, {Ordinal(line)} in line" : "Waiting for its turn"); break;
-            case ItemState.Running: if (Meta.Length == 0 || Meta.StartsWith("Waiting", StringComparison.Ordinal) || Meta.StartsWith("Paused", StringComparison.Ordinal) || Meta.StartsWith("Finishing", StringComparison.Ordinal)) Meta = "Starting"; break;
+            case ItemState.Running: if (meta.Length == 0 || meta.StartsWith("Waiting", StringComparison.Ordinal) || meta.StartsWith("Paused", StringComparison.Ordinal) || meta.StartsWith("Finishing", StringComparison.Ordinal)) Meta = "Starting"; break;
             case ItemState.Finishing: Meta = "Finishing the file"; break;
             case ItemState.Paused: Meta = Fraction > 0 ? $"Paused at {Fraction * 100:0}%" : "Paused"; break;
             case ItemState.Done: Fraction = 1; Meta = " · " + string.Join(" · ", new[] { Label, Bytes > 0 ? Words.Size(Bytes) : "", Words.When(When) }.Where(s => s.Length > 0)); break;

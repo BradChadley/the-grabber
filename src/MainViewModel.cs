@@ -66,6 +66,8 @@ public sealed class MainViewModel : Observable
     private static DownloadItem FromSaved(SavedItem s)
     {
         var item = new DownloadItem { Id = s.Id, Req = s.Req, Label = s.Label, Title = s.Title, File = s.File, Bytes = s.Bytes, Error = s.Error, When = DateTimeOffset.FromUnixTimeSeconds(s.When).LocalDateTime, Shown = true, Fraction = s.Fraction };
+        // (A list an older version saw fail can have half-made files in its working folder too.)
+        if ((ItemState)s.State == ItemState.Failed && item.Req is { Playlist: true, Followed: false, IsPart: false }) item.Req.Got ??= [];
         // Anything that was mid-flight when the app last closed waits, paused, for a word from the user.
         var state = (ItemState)s.State;
         item.State = state is ItemState.Done or ItemState.Failed ? state : ItemState.Paused;
@@ -754,6 +756,7 @@ public sealed class MainViewModel : Observable
                 Length = read.Duration, Tall = TallFor(choice.Height), ListId = read.ListId, Adding = newOnly && read.IsPlaylist,
                 AddTo = newOnly && read.IsPlaylist ? Lists.Folder(read.ListId, choice.Height == 0 ? SoundTo : saveDir) : null,
             };
+            if (read is { IsPlaylist: true, Nested: false, Batch: null } && req.Ids is null) req.Listed = Entries.Count;
             if (req.IsPart) (req.Whole, req.CutShare) = PartPlan(req, choice.Bytes, read);
             string named = batches.Count > 1 ? $"{read.Title} ({batches.IndexOf(batch) + 1} of {batches.Count})" : read.Title;
             var item = new DownloadItem { Req = req, Label = choice.Label.StartsWith("Best", StringComparison.Ordinal) ? "Best" : choice.Label, Title = read.Batch is null ? named : Short(url), NeedsTitle = read.Batch is not null, Thumb = read.Batch is null ? Thumb : null };
@@ -884,31 +887,39 @@ public sealed class MainViewModel : Observable
                 if (wanted.Any(have.Contains))
                 {
                     var left = wanted.Where(id => !have.Contains(id)).ToArray();
+                    if (item.StopFor is not null || item.Gone || closing) throw new NothingLeft();   // paused or canceled meanwhile
                     // All of it is there already. A working folder left by a try that was cut off on its way out goes.
-                    if (left.Length == 0) { Clean(item); item.Req.AddTo = Lists.Folder(adding, item.Req.Dir) ?? item.Req.AddTo; item.Req.Ids = left; done = true; item.File = item.Req.AddTo ?? item.Req.Dir; throw new NothingLeft(); }
+                    if (left.Length == 0) { Clean(item); item.Req.AddTo = Lists.Folder(adding, item.Req.Dir) ?? item.Req.AddTo; item.Req.Ids = left; done = true; item.File = Directory.Exists(item.Req.AddTo) ? item.Req.AddTo : item.Req.Dir; throw new NothingLeft(); }
                     item.Req.Ids = left; item.Req.Items = null;   // the ids alone pick them: places in the list can shift
                 }
                 item.Req.Items = null;
                 // The folder an earlier download of this list just made is the one to join.
                 if (Lists.Folder(adding, item.Req.Dir) is { } joined) item.Req.AddTo = joined;
             }
+            bool again = await Task.Run(() => Directory.Exists(Engine.StagePath(item.Req, item.Id)));
+            item.Req.Again = again;
             string stage = await Task.Run(() => Engine.MakeStage(item.Req, item.Id));
             bool useInfo = item.Req.InfoFile is { } f && File.Exists(f);
             item.IdsPath = Path.Combine(stage, Engine.IdsFile);
+            // What an earlier try brought (written down there as it landed) is not taken twice.
+            if (item.Req is { Followed: false, IsPart: false } && await Task.Run(() => Engine.ReadGot(stage)) is { Count: > 0 } before) Brought(item, before);
             while (item.StopFor is null && !item.Gone)
             {
                 string? said = null, cookies = null;
                 MyBrowser.LeaveClosed(item.Req.Followed || item.SignInTry);
                 string source = Engine.SignIn;
                 item.SignSource = item.Req.SignIn ? source : "";
-                if (item.Req.SignIn) { await Engine.SignInReady(source, item.Req.Url); if (item.StopFor is not null || item.Gone || closing) break; }
+                // A second try that cannot even begin must not cost a list what the first one finished.
                 try
                 {
+                    if (item.Req.SignIn) { await Engine.SignInReady(source, item.Req.Url); if (item.StopFor is not null || item.Gone || closing) break; }
                     // Off the window's thread when a sign-in goes along: a cookies file can be on a share that is gone.
                     List<string> args;
                     if (item.Req.SignIn) (args, cookies) = await Task.Run(() => (Engine.DownloadArgs(item.Req, stage, useInfo, source, out string? c), c));
                     else args = Engine.DownloadArgs(item.Req, stage, useInfo, source, out cookies);
                     if (item.StopFor is not null || item.Gone || closing) break;
+                    // The cookies file has gone, or cannot be read: said, instead of a run that is stopped without a word.
+                    if (cookies is not null && source.StartsWith("file:", StringComparison.Ordinal) && !File.Exists(cookies)) throw new SignInTrouble(SignInTrouble.Unusable);
                     using var p = Engine.Start(args);
                     Engine.Using(cookies, p);
                     item.Proc = p;
@@ -932,9 +943,18 @@ public sealed class MainViewModel : Observable
                     }
                     finally { item.Proc = null; Engine.Kill(p); }
                 }
+                catch (EngineException e) when (code > 0) { error = e.Message; break; }
                 finally { Engine.Done(cookies); }
                 // What this try finished, by id, goes into the working folder: a later try (after a pause) starts its
                 // own count, and these files are still there to be delivered.
+                if (!item.Req.IsPart) item.Req.Total = Math.Max(item.Req.Total, item.Req.Ids is { Length: > 0 } picked ? picked.Length : item.Count);
+                // A link queued unread that turned out to be a list is one from here on, whatever a further try gets to say.
+                if (item.IsList && item.Req is { IsPart: false, Followed: false })
+                {
+                    item.Req.Playlist = true;
+                    if (item.NeedsTitle && item.ListName is { Length: > 0 } called) { item.Title = called; item.NeedsTitle = false; item.Hit = Fits(item); }
+                }
+                if (code != 0) item.Req.Again = again = true;
                 error ??= said;   // the first reason is the useful one
                 if (code == 0 || item.StopFor is not null || item.Gone) break;
                 // Subtitles the site would not hand over (it turns requests away now and then) are not worth the video:
@@ -950,6 +970,8 @@ public sealed class MainViewModel : Observable
                 if (!useInfo || !Engine.LooksStale(said)) break;
                 useInfo = false; error = null; item.ResetProgress();
             }
+            // From here on only the files the engine finished are delivered: a failed try can have left half-made ones.
+            if (code != 0 && item.StopFor is null && !item.Gone && item.Req is { Followed: false, IsPart: false } && (item.IsList || item.Req.Playlist)) item.Req.Got ??= [];
             // A part taken whole is cut here, in its working folder, and only the clip is delivered.
             if (code == 0 && item.StopFor is null && !item.Gone && item.Req.IsPart && item.Req.Whole)
             {
@@ -968,38 +990,61 @@ public sealed class MainViewModel : Observable
                     }
                 }
             }
-            // A followed list's videos that did come are delivered even when one of them failed: one dead video must not
-            // hold back the others.
-            else if ((code == 0 || item.Req is { Followed: true, Adding: true } && (item.Taken.Length > 0 || (await Task.Run(() => Engine.ReadIds(stage))).Count > 0)) && item.StopFor is null && !item.Gone && !closing)
+            // A list's videos that did come are delivered even when one of them failed: one dead video must not hold back
+            // the others. A followed list is then done; any other stays, to be tried again for what is missing.
+            else if ((code == 0 || await Some(item, stage)) && item.StopFor is null && !item.Gone && !closing)
             {
                 string? announced = item.Announced, list = item.IsList || item.Req.Playlist ? item.ListName ?? item.Title : null;
                 // Every video finished in any try, read before the working folder is emptied or becomes the list's folder.
-                var pairs = await Task.Run(() => Engine.ReadIds(stage));
+                // Tried before (also a moment ago, without a sign-in), paused, or tried by an older version: what lies in the working folder need not all be finished.
+                if (again && list is not null && item.Req is { Followed: false, IsPart: false }) item.Req.Got ??= [];
+                bool careful = !item.Req.Followed && (code != 0 || item.Req.Got is not null);
+                var pairs = await Task.Run(() => Engine.ReadIds(stage, must: careful));
                 // (Noted in the working folder as they finish; what this run saw itself stands in if that could not be read.)
+                HashSet<string> had = [.. item.Req.Got ?? []];
                 pairs = [.. pairs.Concat(item.Taken).Distinct()];
+                // (What is still there has not been delivered, whatever is remembered of its id: a list can hold one video twice.)
+                if (careful) { var all = pairs; pairs = await Task.Run(() => all.Where(p => File.Exists(Path.Combine(stage, p.Name))).ToList()); }
                 bool followed = item.Req is { Followed: true, Adding: true, ListId: not null };
                 string[] asked = followed ? item.Req.Ids ?? [] : [];
+                // One by one: a followed list, one with videos missing, and a later try for those.
+                bool missing = !followed && code != 0, each = followed || missing || item.Req.Got is not null && list is not null;
                 bool Stop() => item.Gone || item.StopFor is not null || closing;
                 // Each video counts as taken the moment its file is where it belongs, and not before.
                 var arrivedIds = new HashSet<string>(StringComparer.Ordinal);
+                var landed = new List<(string Id, string Place)>();
                 void Landed(string name, string place)
                 {
                     Lists.SetFolder(item.Req.ListId, item.Req.Dir, place);
+                    if (!followed) lock (landed) landed.Add(("", place));
                     // One file, one video. A name noted for two says nothing about which it is: neither counts as taken,
                     // and at worst one comes a second time.
-                    if (pairs.Where(p => string.Equals(p.Name, name, StringComparison.OrdinalIgnoreCase)).Select(p => p.Id).Distinct().ToArray() is not [{ } id]) return;
+                    var named = pairs.Where(p => string.Equals(p.Name, name, StringComparison.OrdinalIgnoreCase)).Select(p => p.Id).Distinct().ToArray();
+                    // (A name an earlier try used for a video that has been delivered since is the new one's.)
+                    if (named.Length > 1 && named.Where(id => !had.Contains(id)).ToArray() is { Length: > 0 } unseen) named = unseen;
+                    if (named is not [{ } id]) return;
                     arrivedIds.Add(id);
-                    for (int go = 0; go < 4 && !Lists.Add(item.Req.ListId, [id]); go++) Thread.Sleep(150);
+                    if (!followed) { lock (landed) landed.Add((id, place)); Engine.NoteGot(stage, id, place); }
+                    if (item.Req.ListId is not null) for (int go = 0; go < 4 && !Lists.Add(item.Req.ListId, [id]); go++) Thread.Sleep(150);
                 }
                 // Cancel is honored up to the moment the files are made visible; from there the delivery is carried through.
                 // Each file that reaches the folder is written down as it moves, so a list remembers it even when a
                 // later move fails, and under whatever free name it got ("Title (2).mp4").
                 var moved = new List<(string From, string To)>();
                 string? file = null; long bytes = 0; string? problem = null;
-                try { (file, bytes, problem) = await Task.Run(() => Engine.Deliver(item.Req, item.Id, announced, followed ? list ?? item.Title : list, Stop, moved, followed ? pairs.Select(p => p.Name).ToHashSet(StringComparer.OrdinalIgnoreCase) : null, followed ? Landed : null)); }
+                try
+                {
+                    // A later try that found nothing more to take (the missing ones left the list): what came before is all of it.
+                    if (had.Count > 0 && !missing && pairs.Count == 0) { if (Stop()) problem = "Canceled."; else file = Directory.Exists(item.File) ? item.File : item.Req.Dir; }
+                    else (file, bytes, problem) = await Task.Run(() => Engine.Deliver(item.Req, item.Id, announced, each ? list ?? item.Title : list, Stop, moved, each ? pairs.Select(p => p.Name).ToHashSet(StringComparer.OrdinalIgnoreCase) : null, each ? Landed : null, had.Count > 0 ? item.File : null, keep: missing));
+                }
                 finally
                 {
-                    if (!followed && item.Req.ListId is { } listId && moved.Count > 0)
+                    if (landed.Count > 0)
+                    {
+                        Brought(item, landed);
+                    }
+                    if (!each && item.Req.ListId is { } listId && moved.Count > 0)
                     {
                         var arrived = moved.Select(m => m.From).ToHashSet(StringComparer.OrdinalIgnoreCase);
                         string dir = item.Req.Dir, home = file is not null && Directory.Exists(file) ? file : "";
@@ -1010,8 +1055,16 @@ public sealed class MainViewModel : Observable
                         });
                     }
                 }
-                if (problem is null)
+                // Everything had been finished by an earlier try, and this one only failed to say so (the site did not answer).
+                if (missing && problem is null && item.Req is { Got.Length: > 0 and var came } && (item.Req.Ids is { Length: > 0 } picks ? picks.All(item.Req.Got!.Contains) : item.Req.Listed > 0 && came >= item.Req.Listed)) missing = false;
+                if (missing)
                 {
+                    // Its reason stands. What came is in its folder, and Try again takes the rest there.
+                    if (problem is not null && problem != "Canceled.") error = problem;
+                }
+                else if (problem is null)
+                {
+                    if (had.Count > 0 && item.Req.Got is { } all && all.Length < item.Req.Total) { item.Label += $" · {all.Length} of {item.Req.Total}"; item.Hit = Fits(item); Raise(nameof(FoundText)); }
                     item.File = file; item.Bytes = bytes; done = true;
                     if (asked.Count(arrivedIds.Contains) is var got && got < asked.Length) { item.Label += $" · {got} of {asked.Length}"; item.Hit = Fits(item); Raise(nameof(FoundText)); }
                     if (Directory.Exists(Engine.StagePath(item.Req, item.Id))) Clean(item);   // it could not be removed just now: it is owed
@@ -1059,7 +1112,28 @@ public sealed class MainViewModel : Observable
         if (working.Count == 0) FreshenDaily();   // a newer engine that was waiting for a quiet moment has one now
         // One quiet word when the work is all in: said for the last thing to end, not for each of a batch.
         if (working.Count == 0 && !item.Gone && item.State is ItemState.Done or ItemState.Failed && !item.Gone)
-            Ended?.Invoke(item.State == ItemState.Done ? "Download finished" : "A download did not work", item.Title);
+            Ended?.Invoke(item.State == ItemState.Done ? "Download finished" : item.Req.Got is { Length: > 0 } ? "Not every video came" : "A download did not work", item.Title);
+    }
+
+    /// <summary>A list that ended badly, but with videos of it finished and not yet in its folder.</summary>
+    private static async Task<bool> Some(DownloadItem item, string stage)
+    {
+        if (item.Req.IsPart) return false;
+        if (item.Req is { Followed: true, Adding: true }) return item.Taken.Length > 0 || (await Task.Run(() => Engine.ReadIds(stage))).Count > 0;
+        if (!item.IsList && !item.Req.Playlist) return false;
+        var taken = item.Taken;
+        return await Task.Run(() => Engine.ReadIds(stage).Concat(taken).Any(p => File.Exists(Path.Combine(stage, p.Name))));
+    }
+
+    /// <summary>Videos of a list that are in its folder although others of it did not come: remembered with the row.</summary>
+    private static void Brought(DownloadItem item, IEnumerable<(string Id, string Place)> landed)
+    {
+        foreach (var (id, place) in landed)
+        {
+            item.File = place;
+            if (id.Length > 0 && item.Req.Got?.Contains(id) is not true) item.Req.Got = [.. item.Req.Got ?? [], id];
+        }
+        item.Req.Playlist = true;   // it is one, also when it was queued unread
     }
 
     /// <summary>A row that did not work. One that wants a sign-in is told why, and waits for it to change.</summary>
@@ -1227,6 +1301,51 @@ public sealed class MainViewModel : Observable
     public void GetAgain(DownloadItem item) { if (Links(item.Req.Url).Length == 1) LinkText = item.Req.Url; }
     /// <summary>The finished file to copy, when it is one file that is still there.</summary>
     public static string? FileOf(DownloadItem item) => item.State == ItemState.Done && item.File is { } f && File.Exists(f) ? f : null;
+
+    /// <summary>Puts a file on the clipboard, as a file; false when Windows would not take it.</summary>
+    public Func<string, Task<bool>>? CopyFiles;
+    /// <summary>
+    /// The finished file onto the clipboard, as a file: pasting it in a folder or a chat puts the file there. The row
+    /// says how it went, for a moment.
+    /// </summary>
+    public async void CopyFile(DownloadItem item)
+    {
+        try
+        {
+            if (item.File is not { } path) return;
+            int turn = ++copyTurn;
+            bool? done = await Task.Run(() => File.Exists(path)) ? await Put(CopyFiles, path, turn) : false;
+            if (done is null || turn != copyTurn && done is false) return;
+            string said = done is true ? "Copied the file" : await Task.Run(() => File.Exists(path)) ? NotCopied : "The file is not where it was saved any more";
+            if (turn == copyTurn) item.Say(said);
+        }
+        catch (Exception) { item.Say(NotCopied); }
+    }
+    public async void CopyLink(DownloadItem item)
+    {
+        try { if (await Put(Copy, item.Req.Url, ++copyTurn) is { } done) item.Say(done ? "Copied the link" : NotCopied); }
+        catch (Exception) { item.Say(NotCopied); }
+    }
+    private const string NotCopied = "Not copied. Another program may be holding the clipboard";
+    private readonly SemaphoreSlim copying = new(1);
+    private int copyTurn;
+    /// <summary>
+    /// Another program can hold the clipboard for a moment, so it is asked again, for a second or so at most. One at a
+    /// time, and null when something newer was copied meanwhile: an older wish never overwrites a newer one.
+    /// </summary>
+    private async Task<bool?> Put(Func<string, Task<bool>>? copy, string what, int turn)
+    {
+        if (copy is null) return false;
+        for (long until = Environment.TickCount64 + 1200; ;)
+        {
+            await copying.WaitAsync();
+            try { if (turn != copyTurn) return null; if (await copy(what)) return true; }
+            finally { copying.Release(); }
+            if (turn != copyTurn) return null;
+            if (Environment.TickCount64 > until) return false;
+            await Task.Delay(120);
+        }
+    }
 
     /// <summary>A finished file, picked out in its folder.</summary>
     public void ShowInFolder(DownloadItem item) { if (!item.Gone && item.State == ItemState.Done) Open(item.File, select: true); }

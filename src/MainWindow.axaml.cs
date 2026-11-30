@@ -75,7 +75,11 @@ public partial class MainWindow : Window
         // Only after the list has been written for the last time, and only if that worked: otherwise the version waits
         // for the next close, and nothing is lost.
         bool restart = false;
-        vm.Copy = async text => { try { if (Clipboard is not { } c) return false; await c.SetTextAsync(text); return true; } catch (Exception) { return false; } };
+        // Another program can hold the clipboard; that must never take the app (and its downloads) down.
+        vm.Copy = async text => { try { if (Clipboard is not { } c) return false; await c.SetTextAsync(text); } catch (Exception) { return false; } await Leave(); return true; };
+        vm.CopyFiles = async path => { try { if (Clipboard is not { } c || await StorageProvider.TryGetFileFromPathAsync(path) is not { } file) return false; await c.SetFilesAsync([file]); } catch (Exception) { return false; } await Leave(); return true; };
+        // It stays on the clipboard after the app closes.
+        async Task Leave() { try { if (Clipboard is { } c) await c.FlushAsync(); } catch (Exception) { } }
         vm.SetupShown += () => { if (settingsOpen) ShowSettings(false); Scroller.Offset = default; };
         vm.FrontWanted += () => { if (!Demo.Checking && TryGetPlatformHandle()?.Handle is { } handle) Native.BringUp(handle); };
         vm.RestartWanted += () => { restart = true; Close(); };
@@ -342,10 +346,11 @@ public partial class MainWindow : Window
         var menu = new MenuFlyout { Placement = PlacementMode.Pointer };
         void Add(string text, Action act) { var entry = new MenuItem { Header = text }; entry.Click += (_, _) => act(); menu.Items.Add(entry); }
         bool any = false;
-        if (MainViewModel.FileOf(item) is { } file) { Add("Copy the file", () => CopyFile(file)); any = true; }
+        // (Also when the file has been moved since: then that is what it says.)
+        if (item is { State: ItemState.Done, File: not null, ShowOpen: false }) { Add("Copy the file", () => vm.CopyFile(item)); any = true; }
         if (MainViewModel.Links(item.Req.Url).Length == 1)
         {
-            Add("Copy the link", () => { if (Clipboard is { } clipboard) _ = clipboard.SetTextAsync(item.Req.Url); });
+            Add("Copy the link", () => vm.CopyLink(item));
             Add("Open the page", () => vm.OpenPage(item));
             any = true;
         }
@@ -356,18 +361,6 @@ public partial class MainWindow : Window
         if (item.State is ItemState.Done or ItemState.Failed && MainViewModel.Links(item.Req.Url).Length == 1) Add("Get it again", () => { vm.GetAgain(item); LinkBox.Focus(); Scroller.Offset = default; });
         Add(item.State is ItemState.Done or ItemState.Failed ? "Clear from the list" : "Cancel", () => vm.Remove(item));
         menu.ShowAt(row, true);
-    }
-
-    /// <summary>The finished file onto the clipboard, as a file: pasting it in a folder or a chat puts the file there.</summary>
-    private async void CopyFile(string path)
-    {
-        // Another program can hold the clipboard; that must never take the app (and its downloads) down.
-        try
-        {
-            if (Clipboard is not { } clipboard || await StorageProvider.TryGetFileFromPathAsync(path) is not { } file) return;
-            await clipboard.SetFilesAsync([file]);
-        }
-        catch (Exception) { }
     }
 
     // ---- dragging a row: a finished one out as its file, a waiting one along the line ------------------------------
@@ -697,6 +690,147 @@ internal static class Demo
         site.Stop();
     }
 
+    /// <summary>A whole list with a dead video in it, every way it can go (work/standin/dead.ps1: the real engine, made to fail).</summary>
+    private static async Task DeadCheck(MainViewModel vm, string link, Action<string> Note, Action<string> Snap)
+    {
+        string box = Environment.GetEnvironmentVariable("LIST_BOX")!, root = vm.SaveDir;
+        string[] ids = [.. vm.Entries.Select(x => x.Id)];
+        async Task<bool> Until(Func<bool> ok, double s) { var w = System.Diagnostics.Stopwatch.StartNew(); while (!ok() && w.Elapsed.TotalSeconds < s) await Task.Delay(50); return ok(); }
+        void Put(string name, string text) { string f = Path.Combine(box, name); if (text.Length == 0) File.Delete(f); else File.WriteAllText(f, text); }
+        string Tree() => string.Join(" ; ", Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories).Select(f => Path.GetRelativePath(root, f)).OrderBy(f => f));
+        void Row(string n, DownloadItem i) { Note($"{n} | {i.State} | {i.Word}{i.Meta} | {i.Label} | got {i.Req.Got?.Length ?? 0} of {i.Req.Total} wants {i.SignInFailed} | {i.File?.Replace(root, "~")} | memory {Lists.Taken(i.Req.ListId).Count}"); Note("   on disk: " + Tree()); }
+        bool Ended(DownloadItem i) => i.State is ItemState.Done or ItemState.Failed;
+        async Task<DownloadItem> Get(string n, bool only = false, int pick = 0)
+        {
+            root = Path.Combine(Path.GetDirectoryName(box)!, "files", n); Directory.CreateDirectory(root); vm.SaveDir = root;
+            vm.Clear(); await Task.Delay(300); vm.LinkText = link; await Until(() => vm.HasInfo, 60); vm.Pick(vm.Choices[^1]);
+            vm.NewOnly = only;
+            vm.Download(); return vm.Items[0];
+        }
+        void Fresh() { try { Directory.Delete(Lists.Dir, true); } catch (IOException) { } }
+        vm.Clear();
+        // 1: the second is dead, then tried again as dead as ever, then mended.
+        Fresh(); Put("fail.txt", ids[1]); var i = await Get("1"); await Until(() => Ended(i), 90); Row("1 one is dead", i); await Task.Delay(400); Snap("1");
+        vm.First(i); await Until(() => Ended(i), 60); Row("1 tried again, still dead", i);
+        Put("fail.txt", ""); vm.First(i); await Until(() => Ended(i), 60); await Task.Delay(700); Row("1 tried again, it is back", i);
+        // 2: nothing finishes.
+        Fresh(); Put("fail.txt", "all"); i = await Get("2"); await Until(() => Ended(i), 60); Row("2 nothing finished", i);
+        Put("fail.txt", ""); vm.First(i); await Until(() => Ended(i), 90); await Task.Delay(700); Row("2 tried again", i);
+        // 3: the first is dead; cleared off the list, undone, tried again; its folder has been renamed meanwhile.
+        Fresh(); Put("fail.txt", ids[0]); i = await Get("3"); await Until(() => Ended(i), 90); Row("3 the first is dead", i);
+        vm.Remove(i); await Task.Delay(600); vm.Undo(); Row("3 cleared and undone", i);
+        Directory.Move(i.File!, i.File! + " mine"); Put("fail.txt", ""); vm.First(i); await Until(() => Ended(i), 60); await Task.Delay(700); Row("3 its folder renamed, tried again", i);
+        // 4: cleared for good: what came stays, the half-made goes.
+        Fresh(); Put("fail.txt", ids[1]); i = await Get("4"); await Until(() => Ended(i), 90); MainViewModel.UndoSeconds = 1; vm.Remove(i); await Task.Delay(4500); Note("4 cleared for good | " + Tree()); MainViewModel.UndoSeconds = 60;
+        // 5: a sign-in wanted; nothing is signed in. The row waits for one and goes by itself when one is picked.
+        Fresh(); Put("fail.txt", ids[1]); Put("why.txt", "Sign in to confirm your age. Use --cookies"); i = await Get("5"); await Until(() => Ended(i), 90); Row("5 a sign-in wanted", i);
+        Put("fail.txt", ""); Put("why.txt", ""); string jar = Path.Combine(box, "jar.txt"); File.WriteAllText(jar, "# Netscape HTTP Cookie File\n");
+        vm.SetSignIn("file:" + jar); bool went = await Until(() => i.State == ItemState.Done, 60); await Task.Delay(700); Row($"5 one picked, gone by itself {went}", i); vm.SetSignIn("");
+        // 6: paused in the second, resumed into its end; nothing is delivered while it is paused.
+        Fresh(); Put("slow.txt", "300K"); Put("fail.txt", ids[1]); i = await Get("6"); await Until(() => i.Taken.Length > 0 || Ended(i), 120);
+        Put("fail.txt", ""); Row("6 the first is in", i);
+        vm.First(i); await Until(() => i.State == ItemState.Paused, 20); await Task.Delay(500); Row("6 paused", i); Put("slow.txt", "");
+        Put("fail.txt", ids[1]); vm.First(i); await Until(() => Ended(i), 90); Row("6 resumed", i);
+        // 7: canceled while the later try is under way, undone, resumed.
+        Put("fail.txt", ""); Put("slow.txt", "100K"); vm.First(i); await Until(() => i.Fraction > 0.02 && i.Proc is not null, 20); await Task.Delay(2500); vm.Remove(i); await Until(() => i.State == ItemState.Paused, 20); await Task.Delay(400);
+        Row("7 canceled in the later try", i); vm.Undo(); Put("slow.txt", ""); Row("7 undone", i); vm.First(i); await Until(() => Ended(i), 60); await Task.Delay(700); Row("7 resumed", i);
+        // 8: only the new ones, one dead, after one of the list came before.
+        Fresh(); Put("fail.txt", ids[1]); i = await Get("8"); await Until(() => Ended(i), 90); Row("8 a list with one dead", i);
+        var later = await Get("8", only: true); Note($"8 only the new ones: {string.Join(",", later.Req.Ids ?? [])} joins {later.Req.AddTo?.Replace(root, "~")}");
+        await Until(() => Ended(later), 60); Row("8 only the new, dead", later); Put("fail.txt", ""); vm.First(later); await Until(() => Ended(later), 60); await Task.Delay(700); Row("8 only the new, back", later);
+        vm.First(i); await Until(() => Ended(i), 60); await Task.Delay(700); Row("8 the first row, tried again after that", i);
+        // 9: only the new ones of a list never taken, one dead.
+        Fresh(); Put("fail.txt", ids[0]); i = await Get("9"); i.Req.Adding = true; i.Req.Ids = ids; await Until(() => Ended(i), 90); Row("9 new ones, one dead", i);
+        Put("fail.txt", ""); vm.First(i); await Until(() => Ended(i), 60); await Task.Delay(700); Row("9 tried again", i);
+        // 10: lost in the middle of delivering: what is written in the working folder is believed.
+        Fresh(); Put("fail.txt", ids[1]); i = await Get("10"); await Until(() => Ended(i), 90); i.Req.Got = null; i.File = null; i.Req.Playlist = false; Put("fail.txt", "");
+        vm.First(i); await Until(() => Ended(i), 60); await Task.Delay(700); Row("10 forgotten by the list, tried again", i);
+        // 11: many already came, with names of every kind: more than a command line holds.
+        Fresh(); Put("fail.txt", ids[1]); i = await Get("11"); await Until(() => Ended(i), 90); i.Req.Got = [.. i.Req.Got ?? [], .. Enumerable.Range(0, 4000).Select(n => $"a&b'c\"\\é {n}")]; Put("fail.txt", "");
+        vm.First(i); await Until(() => Ended(i), 90); await Task.Delay(700); Note($"11 | {i.State} {i.Word} {i.Error} | " + Tree());
+        // 12: the folder cannot be written into halfway: the file is held open by something.
+        Fresh(); Put("fail.txt", ids[1]); Put("slow.txt", ""); i = await Get("12"); await Until(() => i.Taken.Length > 0, 90);
+        string stage = Engine.StagePath(i.Req, i.Id), made = Path.Combine(stage, i.Taken[0].Name); FileStream? hold = null; for (int go = 0; go < 100 && hold is null; go++) try { hold = new FileStream(made, FileMode.Open, FileAccess.Read, FileShare.Read); } catch (IOException) { await Task.Delay(20); }
+        await Until(() => Ended(i), 60); Row($"12 held open {hold is not null}", i); hold?.Dispose(); vm.First(i); await Until(() => Ended(i), 60); Row("12 let go, tried again", i);
+        // 13: one whole list with nothing wrong, as ever.
+        Fresh(); Put("fail.txt", ""); i = await Get("13"); await Until(() => Ended(i), 90); await Task.Delay(700); Row("13 nothing wrong", i);
+        // 14: queued unread beside another link, one dead.
+        Fresh(); Put("fail.txt", ids[1]); root = Path.Combine(Path.GetDirectoryName(box)!, "files", "14"); Directory.CreateDirectory(root); vm.SaveDir = root;
+        vm.Clear(); await Task.Delay(300); vm.LinkText = link + "\n" + link + "&x=1"; await Until(() => vm.HasInfo, 60); vm.Pick(vm.Choices[^1]); vm.Download(); var two = vm.Items.Take(2).ToArray(); vm.Remove(two[0]); i = two[1];
+        await Until(() => Ended(i), 90); Row($"14 unread ({i.Title})", i); Put("fail.txt", ""); vm.First(i); await Until(() => Ended(i), 60); await Task.Delay(700); Row("14 tried again", i);
+        // 15: kept over a restart (the saved row, read back as the next start does).
+        Fresh(); Put("fail.txt", ids[1]); i = await Get("15"); await Until(() => Ended(i), 90); vm.SaveNow(); var back = new MainViewModel().Items.First(x => x.Id == i.Id); Row("15 read back", back);
+        // 16: the dead one has left the list: nothing more to take is not a failure.
+        Put("fail.txt", ""); Put("gone.txt", ids[1]); vm.First(i); await Until(() => Ended(i), 60); await Task.Delay(700); Row("16 the dead one left the list", i); Put("gone.txt", "");
+        // 18: one video twice in a list, the second of the two still here from a try that was cut off.
+        Fresh(); Put("fail.txt", ids[1]); i = await Get("18"); await Until(() => Ended(i), 90); string left = Engine.StagePath(i.Req, i.Id);
+        File.WriteAllText(Path.Combine(left, "7 - the same again.mp3"), "whole"); Engine.NoteIds(left, [(ids[0], "7 - the same again.mp3")]);
+        Put("fail.txt", ""); Put("gone.txt", ids[1]); vm.First(i); await Until(() => Ended(i), 60); await Task.Delay(700); Row("18 one video twice, then the dead one left the list", i); Put("gone.txt", "");
+        // 19: nothing finished, half made, and then nothing left to take: the half made is never shown as a video.
+        Fresh(); Put("fail.txt", "all"); i = await Get("19"); await Until(() => Ended(i), 60); File.WriteAllText(Path.Combine(Engine.StagePath(i.Req, i.Id), "1 - half.f137.mp4"), "junk");
+        Put("fail.txt", ""); Put("gone.txt", ids[0] + "' & id!='" + ids[1]); vm.First(i); await Until(() => Ended(i), 60); await Task.Delay(700); Row("19 half made, nothing left", i); Put("gone.txt", "");
+        // 20: a sign-in is wanted and the one chosen cannot be used: what came before that is delivered.
+        Fresh(); Put("fail.txt", ids[1]); Put("why.txt", "Sign in to confirm your age. Use --cookies"); vm.SetSignIn("file:" + Path.Combine(box, "no such.txt")); i = await Get("20"); await Until(() => Ended(i), 90); Row("20 the sign-in cannot be used", i);
+        vm.SetSignIn(""); Put("why.txt", "");
+        // 21: the missing one came meanwhile under a free name, through another row.
+        Fresh(); Put("fail.txt", ids[1]); i = await Get("21"); await Until(() => Ended(i), 90); File.WriteAllText(Path.Combine(i.File!, "2 - Installing Flamenco in 5 minutes.mp3"), "the user's own"); Put("fail.txt", "");
+        later = await Get("21", only: true); await Until(() => Ended(later), 60); vm.First(i); await Until(() => Ended(i), 60); await Task.Delay(700); Row("21 it came under a free name meanwhile", i);
+        // 22: 18 again, with the notes held by something: nothing is thrown away.
+        Fresh(); Put("fail.txt", ids[1]); i = await Get("22"); await Until(() => Ended(i), 90); left = Engine.StagePath(i.Req, i.Id);
+        File.WriteAllText(Path.Combine(left, "7 - the same again.mp3"), "whole"); Engine.NoteIds(left, [(ids[0], "7 - the same again.mp3")]);
+        Put("fail.txt", ""); Put("gone.txt", ids[1]); using (new FileStream(Path.Combine(left, Engine.IdsFile), FileMode.Open, FileAccess.Read, FileShare.None)) { vm.First(i); await Until(() => Ended(i), 60); await Task.Delay(700); Row("22 the notes held", i); }
+        vm.First(i); await Until(() => Ended(i), 60); await Task.Delay(700); Row("22 let go", i); Put("gone.txt", "");
+        // 23: queued unread, a sign-in wanted, and the one chosen cannot be used.
+        Fresh(); Put("fail.txt", ids[1]); Put("why.txt", "Sign in to confirm your age. Use --cookies"); vm.SetSignIn("file:" + Path.Combine(box, "no such.txt")); root = Path.Combine(Path.GetDirectoryName(box)!, "files", "23"); Directory.CreateDirectory(root); vm.SaveDir = root;
+        vm.Clear(); await Task.Delay(300); vm.LinkText = link + "\n" + link + "&x=1"; await Until(() => vm.HasInfo, 60); vm.Pick(vm.Choices[^1]); vm.Download(); two = vm.Items.Take(2).ToArray(); vm.Remove(two[0]); i = two[1];
+        await Until(() => Ended(i), 90); Row($"23 unread, the sign-in cannot be used ({i.Title})", i); vm.SetSignIn(""); Put("why.txt", "");
+        // 24: paused with one finished and one half made; the half made one leaves the list before it is resumed.
+        Fresh(); Put("slow.txt", "300K"); Put("fail.txt", ""); i = await Get("24"); await Until(() => i.Taken.Length > 0, 120); vm.First(i); await Until(() => i.State == ItemState.Paused, 20); await Task.Delay(500);
+        File.WriteAllText(Path.Combine(Engine.StagePath(i.Req, i.Id), "2 - half.f137.mp4"), "junk"); Put("slow.txt", ""); Put("gone.txt", ids[1]); vm.First(i); await Until(() => Ended(i), 60); await Task.Delay(700); Row("24 resumed, the half made one has left the list", i); Put("gone.txt", "");
+        // 25: places in the list have shifted since they were picked; and the folder renamed with nothing left to take.
+        Fresh(); Put("fail.txt", ids[0]); i = await Get("25"); await Until(() => Ended(i), 90); i.Req.Items = "2"; i.Req.Ids = ids; Put("fail.txt", ""); vm.First(i); await Until(() => Ended(i), 60); await Task.Delay(700); Row("25 places shifted", i);
+        Fresh(); Put("fail.txt", ids[1]); i = await Get("26"); await Until(() => Ended(i), 90); Directory.Move(i.File!, i.File! + " mine"); Put("fail.txt", ""); Put("gone.txt", ids[1]); vm.First(i); await Until(() => Ended(i), 60); await Task.Delay(700); Row("26 renamed, nothing left", i); Put("gone.txt", "");
+        // 27: picked by place and by id, paused with the first in, the places shift, resumed.
+        Fresh(); Put("slow.txt", "300K"); Put("fail.txt", ""); i = await Get("27"); i.Req.Items = "1,2"; i.Req.Ids = ids; await Until(() => i.Taken.Length > 0, 120); vm.First(i); await Until(() => i.State == ItemState.Paused, 20); await Task.Delay(500);
+        Put("slow.txt", ""); i.Req.Items = "1"; vm.First(i); await Until(() => Ended(i), 60); await Task.Delay(700); Row("27 places shifted while paused", i);
+        // 29: paused before any of it was in, and the places shift.
+        Fresh(); Put("slow.txt", "100K"); i = await Get("29"); i.Req.Items = "1,2"; i.Req.Ids = ids; await Until(() => i.Fraction > 0.02, 60); vm.First(i); await Until(() => i.State == ItemState.Paused, 20); await Task.Delay(500);
+        Put("slow.txt", ""); i.Req.Items = "1"; vm.First(i); await Until(() => Ended(i), 60); await Task.Delay(700); Row("29 paused before the first, places shifted", i);
+        // 30: all of it finished in the working folder, and the site does not answer when it is resumed.
+        Fresh(); Put("slow.txt", "300K"); i = await Get("30"); await Until(() => i.Taken.Length > 0, 120); vm.First(i); await Until(() => i.State == ItemState.Paused, 20); await Task.Delay(500); Put("slow.txt", "");
+        left = Engine.StagePath(i.Req, i.Id); File.WriteAllText(Path.Combine(left, "2 - B.mp3"), "whole"); Engine.NoteIds(left, [(ids[1], "2 - B.mp3")]); Put("fail.txt", "all"); Put("why.txt", "Unable to download webpage: timed out");
+        vm.First(i); await Until(() => Ended(i), 60); await Task.Delay(700); Row("30 all finished, the site does not answer", i); Put("fail.txt", ""); Put("why.txt", "");
+        // 28: a first try leaves something half made, the second, signed in, brings everything.
+        Fresh(); Put("fail.txt", ids[1]); Put("why.txt", "Sign in to confirm your age. Use --cookies"); vm.SetSignIn("file:" + jar); Put("once.txt", "1"); i = await Get("28"); await Until(() => Ended(i), 90); await Task.Delay(700); Row("28 the second try, signed in, brings it all", i); vm.SetSignIn(""); Put("why.txt", ""); Put("fail.txt", ""); Put("once.txt", "");
+        // 17: a reason a newer engine might mend: there is none newer, so it ends as it would have, with what came.
+        Fresh(); Put("fail.txt", ids[1]); Put("why.txt", "Something odd"); i = await Get("17"); await Until(() => Ended(i), 120); Row("17 an odd reason", i); Put("why.txt", "");
+    }
+
+    /// <summary>Copying, on a window station of its own (work/standin/copy.ps1): its clipboard is not the user's.</summary>
+    private static async Task CopyCheck(MainViewModel vm, Action<string> Note, Action<string> Snap)
+    {
+        string box = Environment.GetEnvironmentVariable("LIST_BOX")!, hold = Path.Combine(box, "hold"), held = Path.Combine(box, "held"), file = Path.Combine(box, "a song.mp3");
+        File.WriteAllText(file, "x");
+        var i = new DownloadItem { Title = "A song", Label = "Audio only", Req = new Request { Url = "https://example.com/watch?v=1" }, File = file, Bytes = 9 << 20 };
+        i.State = ItemState.Done; vm.Items.Insert(0, i); i.Shown = true; vm.Clear();
+        async Task Try(string n, Action act)
+        {
+            string was = i.Meta; var w = System.Diagnostics.Stopwatch.StartNew(); act();
+            while (i.Meta == was && w.Elapsed.TotalSeconds < 15) await Task.Delay(20);
+            Note($"{n} | {w.ElapsedMilliseconds} ms | {i.Word}{i.Meta}"); await Task.Delay(300); Snap(n.Split(' ')[0]);
+            await Task.Delay(5400); Note($"   after a moment | {i.Word}{i.Meta}");
+        }
+        async Task Hold(bool on) { if (on) File.WriteAllText(hold, ""); else File.Delete(hold); for (int go = 0; go < 100 && File.Exists(held) != on; go++) await Task.Delay(50); }
+        await Try("1 the link", () => vm.CopyLink(i)); Note("   there: " + File.ReadAllText(Path.Combine(box, "there.txt")));
+        await Try("2 the file", () => vm.CopyFile(i)); Note("   there: " + File.ReadAllText(Path.Combine(box, "there.txt")));
+        await Hold(true); await Try("3 the file, the clipboard held", () => vm.CopyFile(i)); await Try("4 the link, the clipboard held", () => vm.CopyLink(i));
+        async void Later() { await Task.Delay(700); await Hold(false); }
+        Later(); await Try("5 the link, held a moment", () => vm.CopyLink(i)); Note("   there: " + File.ReadAllText(Path.Combine(box, "there.txt")));
+        await Hold(true); vm.CopyLink(i); await Task.Delay(300); Later(); await Try("8 the link while held, then the file", () => vm.CopyFile(i)); Note("   there: " + File.ReadAllText(Path.Combine(box, "there.txt")));
+        File.Move(file, file + ".moved"); await Try("6 the file has gone", () => vm.CopyFile(i)); File.Move(file + ".moved", file);
+        await Try("7 the file, then the app closes", () => vm.CopyFile(i));
+    }
+
     /// <summary>
     /// The whole path as a person takes it, on a real link: GRAB_AUTO is the link, GRAB_DIR where the file goes,
     /// GRAB_PICK a tile's name, GRAB_LOG where the timings are written. Run with GRAB_DATA set, so the real list is untouched.
@@ -836,6 +970,7 @@ internal static class Demo
             if ((vm.SubOptions.FirstOrDefault(o => o.Code == lang).Code ?? vm.SubOptions.FirstOrDefault(o => o.Code.StartsWith(lang, StringComparison.Ordinal)).Code) is { } code) vm.SetSubLang(code);
             vm.Subs = true; Note($"subtitles | {vm.SubText} | shown {vm.ShowSubs}");
         }
+        if (act0 is "dead" or "copy") { await (act0 == "dead" ? DeadCheck(vm, link, Note, Snap) : CopyCheck(vm, Note, Snap)); window.Close(); return; }
         if (act0 == "pipe") { Note($"card | {vm.Title}"); window.Close(); return; }
         if (act0 == "follow")
         {
