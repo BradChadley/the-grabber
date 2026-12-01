@@ -9,10 +9,10 @@ Paste a link, get the video. A small Windows app that puts a plain, fast screen 
 - Playlists and channels (pick which videos, or only the ones not downloaded before), several links at once, subtitles, skip sponsors.
 - A cut-out part, with progress. From YouTube, when it is quicker, the whole video is downloaded and the part cut on the PC (measured: 48 s instead of nearly three minutes for five minutes of 720p).
 - File types: MP4 that plays everywhere, the smallest file (WebM, with the AV1 or VP9 picture), or as the site has it. Video files carry their title, channel, date and chapters, and an MP4 its cover picture.
-- Pause, resume and cancel on each row, "Try all again" when several did not work, how many at once and a speed limit in Settings.
-- Uses the sign-ins you already have in Chrome, Edge or Brave: connect your browser once, with a small extension, and it hands over one site's sign-in when that site asks for one. (After uninstalling, remove the extension in the browser's own list.) Firefox works with nothing to connect. A separate sign-in window or a cookies file work too.
+- Pause, resume and cancel on each row, "Try all again" when several didn't work, how many at once and a speed limit in Settings.
+- Uses the sign-ins you already have in Chrome, Edge or Brave: connect your browser once, with a small extension, and it hands over one site's sign-in when that site asks for one. (After uninstalling, remove the extension in the browser's own list.) With Firefox there's nothing to connect. A separate sign-in window or a cookies file works too.
 - Undo (Ctrl+Z) for a cleared link, a row removed from the list, or a canceled download.
-- On a PC that has none of them, it fetches yt-dlp, ffmpeg and deno itself, and keeps its own copies current (yt-dlp and deno daily, ffmpeg monthly). A download or read that fails in a way a newer yt-dlp might fix updates it and tries once more by itself.
+- If your PC doesn't have yt-dlp, ffmpeg and deno, it downloads them and keeps its own copies up to date (yt-dlp and deno daily, ffmpeg monthly). A download or read that fails in a way a newer yt-dlp might fix updates it and tries once more by itself.
 - Opens in about 0.2 s and holds about 16 to 26 MB.
 
 Built with C# and Avalonia 12 on .NET 10, compiled to one native exe.
@@ -28,7 +28,7 @@ Built with C# and Avalonia 12 on .NET 10, compiled to one native exe.
 | The browser extension and its bridge | `%LOCALAPPDATA%\TheGrabber\browser` |
 | Which videos of each list were taken | `%LOCALAPPDATA%\TheGrabber\lists` |
 
-Uninstalling (Windows Settings, Apps) removes all of them. What was downloaded stays where it was saved.
+Uninstalling (Windows Settings, Apps) removes all of them. Your downloads stay where you saved them.
 
 ## Scripts
 
@@ -44,7 +44,7 @@ Building needs the .NET 10 SDK and, for the native exe, the Visual Studio C++ bu
 
 ## Updates
 
-An installed copy looks at this repository's releases a few seconds after it starts, at most once a day, and downloads a newer version quietly. The new version goes in when the app closes. Settings shows the version and has the words Check and Restart now.
+An installed copy checks this repository's releases a few seconds after it starts, at most once a day, and quietly downloads a newer version. It installs when you close the app. Settings shows the version and has the words Check and Restart now.
 
 ## How downloads are kept safe
 

@@ -428,7 +428,7 @@ public sealed class MainViewModel : Observable
         lastStamp = asItWas; lastTry = Environment.TickCount64; waits = 0;
         signInTimer.Start(); SignInTick();   // at once, so the first look is of the files as they were when it failed
     }
-    private const string ByItself = " This tries again by itself.";
+    private const string ByItself = " It’ll try again by itself.";
     private void StopWaiting()
     {
         signInTimer.Stop(); lastStamp = null; sourceChanged = false;
@@ -452,9 +452,9 @@ public sealed class MainViewModel : Observable
         var links = Links(linkText);
         if (links.Length == 0) { IsReading = false; HasLink = false; return; }
         // The same needs whether it is one link, several, or a list.
-        if (Engine.YtDlp is null) { Fail("The download engine (yt-dlp) is not on this PC yet.", canGet: true); return; }
-        if (!Engine.HasFfmpeg) { Fail("ffmpeg is not on this PC. The Grabber needs it to join picture and sound.", canGet: true); return; }
-        if (!Engine.HasDeno && links.Any(Engine.NeedsDeno)) { Fail("YouTube links need a helper (deno) that is not on this PC yet.", canGet: true); return; }
+        if (Engine.YtDlp is null) { Fail("The download engine (yt-dlp) isn’t on this PC yet.", canGet: true); return; }
+        if (!Engine.HasFfmpeg) { Fail("ffmpeg isn’t on this PC. The Grabber needs it to join the picture and sound.", canGet: true); return; }
+        if (!Engine.HasDeno && links.Any(Engine.NeedsDeno)) { Fail("YouTube links need a helper (deno) that isn’t on this PC yet.", canGet: true); return; }
         if (links.Length > 1)
         {
             Show(new VideoInfo { Batch = links, Title = $"{links.Length} links", By = string.Join(", ", links.Select(l => new Uri(l).Host.Replace("www.", "")).Distinct().Take(3)) }, null);
@@ -476,7 +476,7 @@ public sealed class MainViewModel : Observable
             // The sign-in is used only when a site asks for one, never by default: everything else is read signed out.
             catch (EngineException e) when (Engine.SignIn.Length > 0 && Engine.WantsSignIn(e.Raw) && reading == cts && links[0] == fromBrowser)
             {
-                throw new EngineException(Engine.CanSign(links[0]) ? "This link came from the browser, so it was read without your sign-in. Try again reads it signed in." : e.Message, e.Raw);
+                throw new EngineException(Engine.CanSign(links[0]) ? "This link came from your browser, so The Grabber didn’t use your sign-in. Try again to read it signed in." : e.Message, e.Raw);
             }
             catch (EngineException e) when (Engine.CanSign(links[0]) && Engine.WantsSignIn(e.Raw) && reading == cts)
             {
@@ -540,7 +540,7 @@ public sealed class MainViewModel : Observable
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
         {
-            if (reading == cts) Fail(e is System.ComponentModel.Win32Exception ? "The download engine would not start." : "The Grabber could not write to its own folder: " + Engine.CacheDir);
+            if (reading == cts) Fail(e is System.ComponentModel.Win32Exception ? "The download engine couldn’t start." : "The Grabber couldn’t save to its own folder: " + Engine.CacheDir);
         }
         finally { if (reading == cts) { reading = null; if (quiet && mineAgain) LookMine(); } }   // a read that has ended is not "a read in flight"
     }
@@ -613,7 +613,7 @@ public sealed class MainViewModel : Observable
             if (linkText != text && !(CanGet && HasError && reading is null && linkText.Length > 0)) return;
             HasError = false; IsReading = Links(linkText).Length == 1; ReadLink();
         }
-        catch (Exception e) when (e is HttpRequestException or IOException or OperationCanceledException or UnauthorizedAccessException or InvalidDataException) { if (linkText == text) Fail("Could not get it. Check the connection and try again.", canGet: true); }
+        catch (Exception e) when (e is HttpRequestException or IOException or OperationCanceledException or UnauthorizedAccessException or InvalidDataException) { if (linkText == text) Fail("Couldn’t download it. Check your connection and try again.", canGet: true); }
     }
 
     internal void Show(VideoInfo read, Bitmap? picture)
@@ -709,7 +709,7 @@ public sealed class MainViewModel : Observable
     public int Fresh { get; private set; }
     /// <summary>Offered for a list of videos; not for a channel read as its tabs (Videos, Shorts, Live), whose entries are lists.</summary>
     public bool CanNewOnly => Entries.Count > 0 && info is { ListId: not null, Nested: false };
-    public string NewText => taken.Count == 0 ? "Nothing taken from this list yet" : Fresh == 0 ? "None new since last time" : Fresh == Entries.Count ? $"All {Fresh} are new" : $"{Fresh} new of {Entries.Count}";
+    public string NewText => taken.Count == 0 ? "Nothing from this list yet" : Fresh == 0 ? "Nothing new since last time" : Fresh == Entries.Count ? $"All {Fresh} are new" : $"{Fresh} new of {Entries.Count}";
     /// <summary>Take only the videos of this list that were not taken before. Remembered for each list.</summary>
     public bool NewOnly
     {
@@ -1101,7 +1101,7 @@ public sealed class MainViewModel : Observable
             {
                 cutting = true;
                 string? whole = await Task.Run(() => Made(item, stage));
-                if (whole is null) error = "The engine finished but made no file.";
+                if (whole is null) error = "The download engine finished, but there’s no file.";
                 else if (item.StopFor is null && !item.Gone)
                 {
                     item.CutTo(0);
@@ -1209,7 +1209,7 @@ public sealed class MainViewModel : Observable
         catch (CutException e) { error = e.Message; }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
         {
-            error = e is System.ComponentModel.Win32Exception ? (cutting ? "ffmpeg would not start." : "The download engine would not start.") : "Could not write to " + item.Req.Dir;
+            error = e is System.ComponentModel.Win32Exception ? (cutting ? "ffmpeg couldn’t start." : "The download engine couldn’t start.") : "Couldn’t write to " + item.Req.Dir;
         }
         finally { working.Remove(item); item.IdsPath = null; }
 
@@ -1242,7 +1242,7 @@ public sealed class MainViewModel : Observable
         if (working.Count == 0) FreshenDaily();   // a newer engine that was waiting for a quiet moment has one now
         // One quiet word when the work is all in: said for the last thing to end, not for each of a batch.
         if (working.Count == 0 && !item.Gone && item.State is ItemState.Done or ItemState.Failed && !item.Gone)
-            Ended?.Invoke(item.State == ItemState.Done ? "Download finished" : item.Req.Got is { Length: > 0 } ? "Not every video came" : "A download did not work", item.Title);
+            Ended?.Invoke(item.State == ItemState.Done ? "Download finished" : item.Req.Got is { Length: > 0 } ? "Some videos didn’t download" : "A download didn’t work", item.Title);
     }
 
     /// <summary>A list that ended badly, but with videos of it finished and not yet in its folder.</summary>
@@ -1281,7 +1281,7 @@ public sealed class MainViewModel : Observable
         item.WaitNote = null;
         item.Error = error is null ? Engine.Plain(null)
             : error.StartsWith("ERROR", StringComparison.Ordinal) ? Engine.Plain(error)
-            : error.StartsWith("yt-dlp: error:", StringComparison.Ordinal) ? "The download engine is too old for this. Update it in Settings." : error;
+            : error.StartsWith("yt-dlp: error:", StringComparison.Ordinal) ? "The download engine is too old for this. You can update it in Settings." : error;
         item.SignInFailed = Engine.WantsSignIn(error) || Engine.CookieTrouble(error);
         item.State = ItemState.Failed;
     }
@@ -1446,7 +1446,7 @@ public sealed class MainViewModel : Observable
             int turn = ++copyTurn;
             bool? done = await Task.Run(() => File.Exists(path)) ? await Put(CopyFiles, path, turn) : false;
             if (done is null || turn != copyTurn && done is false) return;
-            string said = done is true ? "Copied the file" : await Task.Run(() => File.Exists(path)) ? NotCopied : "The file is not where it was saved any more";
+            string said = done is true ? "Copied the file" : await Task.Run(() => File.Exists(path)) ? NotCopied : "The file has been moved or deleted";
             if (turn == copyTurn) item.Say(said);
         }
         catch (Exception) { item.Say(NotCopied); }
@@ -1456,7 +1456,7 @@ public sealed class MainViewModel : Observable
         try { if (await Put(Copy, item.Req.Url, ++copyTurn) is { } done) item.Say(done ? "Copied the link" : NotCopied); }
         catch (Exception) { item.Say(NotCopied); }
     }
-    private const string NotCopied = "Not copied. Another program may be holding the clipboard";
+    private const string NotCopied = "Couldn’t copy. Another program may be using the clipboard";
     private readonly SemaphoreSlim copying = new(1);
     private int copyTurn;
     /// <summary>
@@ -1489,7 +1489,7 @@ public sealed class MainViewModel : Observable
         // Off the window's thread: the folder can be on a share that is out of reach.
         string? at = item.File;
         if (await Task.Run(() => { bool there = Directory.Exists(at); if (there) Open(at, select: false); return there; })) return;
-        item.Say("Its folder is not where it was any more");
+        item.Say("Its folder has been moved or deleted");
     }
 
     /// <summary>The second word on a row.</summary>
@@ -1710,7 +1710,7 @@ public sealed class MainViewModel : Observable
     /// <summary>The grabber: links are made to open this app, and the page with the "Grab it" button opens in the browser.</summary>
     public void SetUpBrowser() { browserFailed = !Browser.OpenPage(); Raise(nameof(BrowserText)); }
     private bool browserFailed;
-    public string BrowserText => browserFailed ? "Windows would not let it be set up" : Demo.On || !Browser.Registered ? "A bookmark that sends the page here" : "Set up. Click Grab it on a video page";
+    public string BrowserText => browserFailed ? "Windows wouldn’t let The Grabber set it up" : Demo.On || !Browser.Registered ? "A bookmark that sends the page here" : "Set up. Click Grab it on a video page";
 
     private bool swept;
     private static readonly DateTime Started = DateTime.Now;
@@ -1785,7 +1785,7 @@ public sealed class MainViewModel : Observable
         Share = going.Fraction;
         foreach (var (name, label, bytes, days, state) in new[] { ("Lo-fi mix for late work", "Audio only", 61L << 20, 1, ItemState.Done), ("Clip from a post on X", "720p", 9L << 20, 9, ItemState.Done), ("A talk that was taken down", "1080p", 0L, 10, ItemState.Failed), ("Live set, last summer", "Best", 0L, 12, ItemState.Failed) })
         {
-            var row = new DownloadItem { Title = name, Label = label, Bytes = bytes, When = DateTime.Now.AddDays(-days), Shown = true, Error = "This video is not available." };
+            var row = new DownloadItem { Title = name, Label = label, Bytes = bytes, When = DateTime.Now.AddDays(-days), Shown = true, Error = "This video isn’t available." };
             row.State = state; Items.Add(row);
         }
         var held = new DownloadItem { Title = "Night drive, city lights, no talking", Label = "1080p", Shown = true, Fraction = 0.42 };
@@ -1805,15 +1805,15 @@ public sealed class MainViewModel : Observable
     {
         if (engineBusy) return;
         _ = ReadHelpers();
-        if (Engine.YtDlp is null) { EngineText = "yt-dlp is not on this PC"; return; }
-        try { EngineText = await Engine.VersionAsync() is { } version ? "yt-dlp " + version : "yt-dlp would not answer"; }
-        catch (OperationCanceledException) { EngineText = "yt-dlp would not answer"; }
-        catch (Exception e) when (e is EngineException or IOException or System.ComponentModel.Win32Exception or InvalidOperationException) { EngineText = "yt-dlp would not start"; }
+        if (Engine.YtDlp is null) { EngineText = "yt-dlp isn’t on this PC"; return; }
+        try { EngineText = await Engine.VersionAsync() is { } version ? "yt-dlp " + version : "yt-dlp didn’t answer"; }
+        catch (OperationCanceledException) { EngineText = "yt-dlp didn’t answer"; }
+        catch (Exception e) when (e is EngineException or IOException or System.ComponentModel.Win32Exception or InvalidOperationException) { EngineText = "yt-dlp couldn’t start"; }
     }
     private async Task ReadHelpers()
     {
         string? deno = Engine.HasDeno ? await Engine.DenoVersionAsync() : null, ffmpeg = Engine.HasFfmpeg ? await Engine.FfmpegVersionAsync() : null;
-        string Say(string name, string? version, bool has, bool own) => !has ? name + " not here yet" : name + " " + (version ?? "") + (own ? "" : " (yours)");
+        string Say(string name, string? version, bool has, bool own) => !has ? name + " isn’t here yet" : name + " " + (version ?? "") + (own ? "" : " (yours)");
         HelpersText = Say("deno", deno, Engine.HasDeno, Engine.OwnsDeno) + " · " + Say("ffmpeg", ffmpeg, Engine.HasFfmpeg, Engine.OwnsFfmpeg);
     }
 
@@ -1833,7 +1833,7 @@ public sealed class MainViewModel : Observable
             if (have == newest && Engine.OwnsYtDlp) { Checked(); return "the newest"; }
             // The engine cannot be replaced while it runs. Today's look is not counted as done, so it comes round
             // again the moment the last download ends.
-            if (!quiet) return "a newer one goes in when downloads are done";
+            if (!quiet) return "a newer one will be installed when your downloads finish";
             await Engine.InstallAsync();
             Checked();
             return "just updated";
@@ -1874,10 +1874,10 @@ public sealed class MainViewModel : Observable
     public async Task UpdateEngine()
     {
         if (engineBusy) return;
-        engineBusy = true; EngineText = "Looking for newer versions";
+        engineBusy = true; EngineText = "Checking for updates";
         string? result = await Freshen();
         engineBusy = false;
-        if (result is null) { EngineText = "Could not look for an update"; return; }
+        if (result is null) { EngineText = "Couldn’t check for updates"; return; }
         await ReadEngine(); EngineText += ", " + result;
     }
 
@@ -1906,7 +1906,7 @@ public sealed class MainViewModel : Observable
     public void ReadApp()
     {
         if (appBusy) return;
-        if (Updates.Ready is { } ready) { AppText = $"Version {ready} goes in when the app closes"; AppWord = "Restart now"; }
+        if (Updates.Ready is { } ready) { AppText = $"Version {ready} installs when you close the app"; AppWord = "Restart now"; }
         else { if (!AppText.EndsWith("up to date", StringComparison.Ordinal)) AppText = "Version " + Updates.Version; AppWord = Updates.Installed ? "Check" : ""; }
     }
 
@@ -1917,10 +1917,10 @@ public sealed class MainViewModel : Observable
         if (Updates.Ready is not null)
         {
             // The new version opens with whatever list is on disk, so the list is written first, and has to have worked.
-            if (!SaveNow()) { AppText = "Could not save the list, so the restart is put off"; return; }
+            if (!SaveNow()) { AppText = "Couldn’t save your list, so it didn’t restart"; return; }
             RestartWanted?.Invoke(); return;
         }
-        AppText = "Looking for a newer version"; AppWord = "";
+        AppText = "Checking for a newer version"; AppWord = "";
         await UpdateApp(quiet: false);
     }
 
@@ -1930,7 +1930,7 @@ public sealed class MainViewModel : Observable
         appBusy = true; AppWord = "";   // no word to click while it is looking
         try
         {
-            string? ready = await Updates.GetAsync((version, percent) => Dispatcher.UIThread.Post(() => { if (appBusy) AppText = $"Getting version {version}, {percent}%"; }));
+            string? ready = await Updates.GetAsync((version, percent) => Dispatcher.UIThread.Post(() => { if (appBusy) AppText = $"Downloading version {version}, {percent}%"; }));
             saved.AppChecked = DateTimeOffset.UtcNow.ToUnixTimeSeconds(); SaveSoon();
             appBusy = false;
             if (ready is null) AppText = $"Version {Updates.Version}, up to date";
@@ -1939,7 +1939,7 @@ public sealed class MainViewModel : Observable
         // Whatever stopped it (no connection, GitHub turning requests away, a full drive), the app carries on as it is.
         catch (Exception)
         {
-            appBusy = false; ReadApp(); if (!quiet) AppText = "Could not look for a newer version";
+            appBusy = false; ReadApp(); if (!quiet) AppText = "Couldn’t check for a newer version";
             // A look that failed is tried again in an hour, not at every start.
             saved.AppChecked = DateTimeOffset.UtcNow.ToUnixTimeSeconds() - 23 * 3600; SaveSoon();
         }
@@ -2039,12 +2039,12 @@ public sealed class MainViewModel : Observable
             string site = MyBrowser.Site(link);
             // It was read with what the browser has of the site, and that was not enough: the user is not signed in there.
             refused = readingWith == my ? my + "|" + site : null;
-            Error = refused is null ? WantsText(link) : $"{OwnBrowser.SiteName(site)} wants more than {MyBrowser.Named(my)} has. Are you signed in there?";
+            Error = refused is null ? WantsText(link) : $"{OwnBrowser.SiteName(site)} didn’t accept the sign-in from {MyBrowser.Named(my)}. Are you signed in there?";
             if (refused is not null) SignWord = $"Open {OwnBrowser.SiteName(site)} in {MyBrowser.Named(my)}";
             return;
         }
         bool again = justSigned == OwnBrowser.Site(link);
-        Error = again ? $"{OwnBrowser.SiteName(OwnBrowser.Site(link))} still wants a sign-in. If you did sign in, tick “keep me signed in” there this time." : WantsText(link);
+        Error = again ? $"{OwnBrowser.SiteName(OwnBrowser.Site(link))} still wants you signed in. If you did sign in, check “keep me signed in” there this time." : WantsText(link);
         if (again) SignWord = "Sign in again";
         // A link the browser sent, on a site already signed in to: a press of Try again is all it takes.
         bool links0IsBrowsers(string l) => l == fromBrowser && Engine.CanSign(l);
@@ -2084,7 +2084,7 @@ public sealed class MainViewModel : Observable
             // One forgotten before and still to be removed goes first: it must never come back to life.
             if (saved.SignIns.FirstOrDefault(s => s.Site == site && s.Browser == browser && s.Gone) is { } last)
             {
-                if (!await RemoveProfile(last)) throw new SignInTrouble("The sign-in you had there could not be removed yet. Try again in a moment.");
+                if (!await RemoveProfile(last)) throw new SignInTrouble("Couldn’t remove your old sign-in yet. Try again in a moment.");
                 saved.SignIns.Remove(last);
             }
             // On the list, and the list on the disk, before there is anything to forget.
@@ -2092,7 +2092,7 @@ public sealed class MainViewModel : Observable
             {
                 var fresh = new SignedIn { Site = site, Browser = browser, When = DateTimeOffset.UtcNow.ToUnixTimeSeconds() };
                 saved.SignIns.Add(fresh);
-                if (!SaveNow()) { saved.SignIns.Remove(fresh); throw new SignInTrouble("The Grabber could not save its list, so nothing was opened."); }
+                if (!SaveNow()) { saved.SignIns.Remove(fresh); throw new SignInTrouble("The Grabber couldn’t save its list, so it didn’t open the browser."); }
                 KnowSignIns(); SignInList();
             }
             sign.Window = await OwnBrowser.OpenWindowAsync(browser, site, link);
@@ -2101,7 +2101,7 @@ public sealed class MainViewModel : Observable
         }
         catch (EngineException e) { trouble = e.Message; }
         // Whatever goes wrong with a window, it must not take the app down.
-        catch (Exception) { if (sign.Window is null) trouble = OwnBrowser.Named(browser) + " would not open."; }
+        catch (Exception) { if (sign.Window is null) trouble = OwnBrowser.Named(browser) + " wouldn’t open."; }
         // What was read of the site before is not what is there now.
         OwnBrowser.Stale(browser, site);
         bool shown = opened == sign;
@@ -2160,7 +2160,7 @@ public sealed class MainViewModel : Observable
     {
         SignInRows.Clear();
         foreach (var s in saved.SignIns.OrderBy(s => OwnBrowser.SiteName(s.Site), StringComparer.OrdinalIgnoreCase))
-            SignInRows.Add(new SignedInRow { Of = s, Name = OwnBrowser.SiteName(s.Site), Detail = string.Join(" · ", new[] { s.Gone ? "Not used any more, to be removed" : s.Proven ? "Signed in" : "Not used yet", s.Browser == Engine.SignIn ? "" : OwnBrowser.Named(s.Browser), Words.Day(DateTimeOffset.FromUnixTimeSeconds(s.When).LocalDateTime) }.Where(t => t.Length > 0)) });
+            SignInRows.Add(new SignedInRow { Of = s, Name = OwnBrowser.SiteName(s.Site), Detail = string.Join(" · ", new[] { s.Gone ? "Not used anymore, will be removed" : s.Proven ? "Signed in" : "Not used yet", s.Browser == Engine.SignIn ? "" : OwnBrowser.Named(s.Browser), Words.Day(DateTimeOffset.FromUnixTimeSeconds(s.When).LocalDateTime) }.Where(t => t.Length > 0)) });
     }
     /// <summary>"Forget": the site's sign-in, and everything the browser kept for it here, is removed, and whatever was using it is stopped.</summary>
     public async Task ForgetSite(SignedIn? site)
@@ -2266,12 +2266,12 @@ public sealed class MainViewModel : Observable
             }
             if (visit)
             {
-                WaitMine(m, $"Sign in to {OwnBrowser.SiteName(site)} in {name}. The link then reads itself.", true);
+                WaitMine(m, $"Sign in to {OwnBrowser.SiteName(site)} in {name}, and the link will be read by itself.", true);
                 await MyBrowser.VisitAsync(source, site, link);
             }
             else
             {
-                WaitMine(m, $"{name} asks whether The Grabber may use your {OwnBrowser.SiteName(site)} sign-in.", true);
+                WaitMine(m, $"{name} is asking if The Grabber can use your {OwnBrowser.SiteName(site)} sign-in.", true);
                 await MyBrowser.AskAsync(source, site);
             }
         }
@@ -2318,7 +2318,7 @@ public sealed class MainViewModel : Observable
         // What waited for it there is back at the start: the browser was closed, or the extension started anew and forgot.
         MyBrowser.Gone += s => On(() => { Raise(nameof(SignInText)); Raise(nameof(SetupBack)); if (mine is { } m && m.Source == s && ShowTab) { StopMine(); ShowWants(); } });
         MyBrowser.Changed += (s, site) => On(() => { if (mine is { Visit: true } m && m.Source == s && m.Site == site) LookMine(); });
-        MyBrowser.Old += s => On(() => { if (setupOf == s && !setupDone) SetupNote = $"Press the reload arrow on The Grabber there: {MyBrowser.Named(s)} still has an older version of it."; });
+        MyBrowser.Old += s => On(() => { if (setupOf == s && !setupDone) SetupNote = $"Click the reload arrow on The Grabber there. {MyBrowser.Named(s)} still has an older version."; });
         MyBrowser.Refused += (s, site) => On(() => { if (mine is not { } m || m.Source != s || m.Site != site) return; if (!m.Visit) { mine = null; StopMine(); ShowWants(); } else { StopMine(); Signing = false; IsReading = true; rereadQuiet = true; ReadLink(); } });
     }
     private void MineConnected(string source)
@@ -2373,7 +2373,7 @@ public sealed class MainViewModel : Observable
     public string SetupLandedText { get => setupLanded; private set => Set(ref setupLanded, value); }
     private string folderWord = "Copy its address";
     public string FolderWord { get => folderWord; private set => Set(ref folderWord, value); }
-    private const string AlreadyThere = "Already in your list? Press its icon beside the address bar, in the puzzle menu";
+    private const string AlreadyThere = "Already in your list? Click its icon in the puzzle menu, next to the address bar";
     private string setupNote = AlreadyThere; public string SetupNote { get => setupNote; private set => Set(ref setupNote, value); }
     /// <summary>Puts text on the clipboard; false when Windows would not take it.</summary>
     public Func<string, Task<bool>>? Copy;
@@ -2431,7 +2431,7 @@ public sealed class MainViewModel : Observable
             setupTimer.Start();
         }
         catch (EngineException e) { if (setupOf == source && turn == setupTurn) { EndSetup(); Fail(e.Message); CanSignIn = true; } }
-        catch (Exception) { if (setupOf == source && turn == setupTurn) { EndSetup(); Fail($"The Grabber could not prepare the connection to {name} in its own folder."); CanSignIn = true; } }
+        catch (Exception) { if (setupOf == source && turn == setupTurn) { EndSetup(); Fail($"The Grabber couldn’t set up the connection to {name} in its own folder."); CanSignIn = true; } }
     }
     // One step at a time: what is to be dropped on the browser's extensions page is not there before that page is.
     private bool setupThere, setupLive, setupSaid;
@@ -2473,7 +2473,7 @@ public sealed class MainViewModel : Observable
         Raise(nameof(SetupAway));
     }
     public string SetupAwayText => setupSaid ? "Use Load unpacked instead" : "Go back to that page to drag";
-    private static string NoReply(string name) => $"{name} did not answer. If it opened another profile, open the one you connected and try again.";
+    private static string NoReply(string name) => $"{name} didn’t answer. If it opened another profile, open the one you connected and try again.";
     private void ShowSetup(string source)
     {
         setupOf = source;
@@ -2546,7 +2546,7 @@ public sealed class MainViewModel : Observable
         string[] all = ["my-chrome", "my-edge", "my-brave"];
         foreach (string s in all) MyBrowser.Stale(s, site);
         bool kept = SaveNow();
-        siteTrouble = kept ? "" : "Off until The Grabber closes: it could not be saved"; RaiseMine();
+        siteTrouble = kept ? "" : "Couldn’t save this. It’s off until you close The Grabber"; RaiseMine();
         bool Of(string url) => MyBrowser.Site(url) == site;
         var with = working.Where(i => MyBrowser.Is(i.SignSource) && Of(i.Req.Url)).ToArray();
         foreach (var item in with) { item.StopFor ??= ItemState.Paused; Engine.Kill(item.Proc); }
@@ -2559,7 +2559,7 @@ public sealed class MainViewModel : Observable
             // One the browser was asked for is given back there too, and is off the list with it.
             await MyBrowser.ForgetAsync(s, site);
         }
-        if (!clean) { siteTrouble = "A sign-in file could not be removed yet"; RaiseMine(); }
+        if (!clean) { siteTrouble = "Couldn’t remove a sign-in file yet"; RaiseMine(); }
     }
     private string siteTrouble = "";
 
@@ -2572,7 +2572,7 @@ public sealed class MainViewModel : Observable
         if (state == "my-back") { demoBack = true; ShowSetup("my-chrome"); return; }
         if (state is "my-setup" or "my-there" or "my-away") { ShowSetup("my-chrome"); if (state != "my-setup") { FolderWord = "Copied"; SetupSee(true); } if (state == "my-away") SetupSee(false); return; }
         if (state == "my-done") { ShowSetup("my-chrome"); SetupDone = true; return; }
-        if (state == "my-asks") { WaitMine(new Mine("my-chrome", "reddit.com", false), "Chrome asks whether The Grabber may use your Reddit sign-in.", true); return; }
+        if (state == "my-asks") { WaitMine(new Mine("my-chrome", "reddit.com", false), "Chrome is asking if The Grabber can use your Reddit sign-in.", true); return; }
         if (state == "my-visit") readingWith = "my-chrome";
         Engine.SignIn = "my-chrome"; Fail(""); CanSignIn = true; Offer(new EngineException(""), linkText);
     }
@@ -2658,12 +2658,12 @@ public sealed class MainViewModel : Observable
         get
         {
             int n = saved.Follows.Count;
-            if (n == 0) return "Nothing yet. Turn on Follow on a list's card";
-            if (lookingNow) return "Looking now";
+            if (n == 0) return "Nothing yet. Turn on Follow on a list’s card";
+            if (lookingNow) return "Checking now";
             long last = saved.Follows.Max(f => f.Checked);
             int fresh = saved.Follows.Where(f => f.Checked >= last - 3600).Sum(f => f.LastNew);
             string when = last == 0 ? "" : Words.When(DateTimeOffset.FromUnixTimeSeconds(last).LocalDateTime);
-            return (n == 1 ? "1 list" : $"{n} lists") + (when.Length > 0 ? $", looked at {when}" : "") + (fresh > 0 ? $", {fresh} new" : "");
+            return (n == 1 ? "1 list" : $"{n} lists") + (when.Length > 0 ? $", checked {when}" : "") + (fresh > 0 ? $", {fresh} new" : "");
         }
     }
     public bool HasFollows => saved.Follows.Count > 0;
@@ -2682,7 +2682,7 @@ public sealed class MainViewModel : Observable
         foreach (var f in saved.Follows)
         {
             string kind = f.Height == 0 ? "Audio only " + f.Type.ToUpperInvariant() : f.Label + " " + (f.Type == "orig" ? "" : f.Type.ToUpperInvariant());
-            string news = f.Problem is { } trouble ? trouble : f.Checked == 0 ? "not looked at yet" : f.LastNew > 0 ? $"{f.LastNew} new {Words.When(DateTimeOffset.FromUnixTimeSeconds(f.Checked).LocalDateTime)}" : "nothing new";
+            string news = f.Problem is { } trouble ? trouble : f.Checked == 0 ? "not checked yet" : f.LastNew > 0 ? $"{f.LastNew} new {Words.When(DateTimeOffset.FromUnixTimeSeconds(f.Checked).LocalDateTime)}" : "nothing new";
             FollowRows.Add(new FollowRow { Of = f, Title = f.Title, Detail = kind.Trim() + " · " + news });
         }
     }
@@ -2714,7 +2714,7 @@ public sealed class MainViewModel : Observable
                 if (!force && now - f.Checked < 24 * 3600) continue;
                 if (Engine.NeedsDeno(f.Url) && !Engine.HasDeno) continue;
                 // A folder that is not there now (a drive unplugged): nothing is queued elsewhere, and nothing counts as seen.
-                if (!Directory.Exists(f.Dir)) { f.Problem = "its folder is not there"; f.Checked = now - 23 * 3600; continue; }
+                if (!Directory.Exists(f.Dir)) { f.Problem = "its folder is missing"; f.Checked = now - 23 * 3600; continue; }
                 while ((updating || engineBusy) && !closing) await Task.Delay(1000, cts.Token);
                 if (!Live(f)) continue;
                 VideoInfo read;
@@ -2727,22 +2727,22 @@ public sealed class MainViewModel : Observable
                     // A private list read signed in when it was followed is read signed in again.
                     catch (EngineException e) when (Engine.CanSign(f.Url) && Engine.WantsSignIn(e.Raw)) { MyBrowser.LeaveClosed(); read = await Engine.ProbeAsync(f.Url, limit.Token, signIn: true); }
                 }
-                catch (EngineException e) { f.Problem = "could not be read: " + e.Message; f.Checked = now - 23 * 3600; continue; }   // tried again in an hour
-                catch (OperationCanceledException) when (!cts.IsCancellationRequested) { f.Problem = "did not answer in time"; f.Checked = now - 23 * 3600; continue; }
+                catch (EngineException e) { f.Problem = "couldn’t be read: " + e.Message; f.Checked = now - 23 * 3600; continue; }   // tried again in an hour
+                catch (OperationCanceledException) when (!cts.IsCancellationRequested) { f.Problem = "took too long to answer"; f.Checked = now - 23 * 3600; continue; }
                 finally { probing = false; }
                 if (!Live(f)) continue;
                 // The list's memory has to be read whole: a memory that could not be read would make every old video new.
                 // The "seen" one was written when the list was followed, so it is never missing.
                 var taken = await Task.Run(() => Lists.Read(f.ListId, mustExist: false));
                 var seen = await Task.Run(() => Lists.Read(Lists.Seen(f.ListId), mustExist: true));
-                if (taken is null || seen is null) { f.Problem = "its memory could not be read"; f.Checked = now - 23 * 3600; continue; }
+                if (taken is null || seen is null) { f.Problem = "couldn’t read which videos you’ve seen"; f.Checked = now - 23 * 3600; continue; }
                 // With 0.4.0 the memory also took in what a look had queued, arrived or not. Once, what its rows asked for and
                 // never got is taken out of it again.
                 if (!f.Mended)
                 {
                     var asked = Items.Where(i => !i.Gone).Select(i => i.Req).Concat(older.Select(o => o.Req)).Where(r => r.Followed && r.ListId == f.ListId)
                         .SelectMany(r => r.Ids ?? []).Where(id => !taken.Contains(id)).ToHashSet();
-                    if (asked.Count > 0 && !await Task.Run(() => Lists.Forget(Lists.Seen(f.ListId), asked))) { f.Problem = "its memory could not be written"; f.Checked = now - 23 * 3600; continue; }
+                    if (asked.Count > 0 && !await Task.Run(() => Lists.Forget(Lists.Seen(f.ListId), asked))) { f.Problem = "couldn’t save which videos you’ve seen"; f.Checked = now - 23 * 3600; continue; }
                     seen.ExceptWith(asked); f.Mended = true;
                     if (!Live(f)) continue;
                 }
@@ -2755,7 +2755,7 @@ public sealed class MainViewModel : Observable
                     .Concat(undo.SelectMany(u => u.Group?.Select(g => g.Item) ?? (u.Item is { } one ? [one] : [])).Where(i => i.State != ItemState.Done).Select(i => i.Req))
                     .Where(r => r.ListId == f.ListId).ToList();
                 if (pending.Any(r => r.Ids is null)) { f.Checked = now - 23 * 3600; continue; }
-                if (others.Any(r => r.Ids is null)) { f.Problem = "waits for a download of it that did not finish"; f.Checked = now - 23 * 3600; continue; }
+                if (others.Any(r => r.Ids is null)) { f.Problem = "waiting for a download of it that didn’t finish"; f.Checked = now - 23 * 3600; continue; }
                 var fresh = read.Entries.Select(e => e.Id).Where(id => id.Length > 0 && !taken.Contains(id) && !seen.Contains(id)).Distinct().ToList();
                 // Already waiting from an earlier look (not yet taken): not queued twice.
                 // Nor is what a failed row still holds (its Try again is for that), or one just taken off that Undo can bring
@@ -2805,7 +2805,7 @@ public sealed class MainViewModel : Observable
         if (news.Count > 0 && !closing)
         {
             int all = news.Sum(n => n.Count);
-            Followed?.Invoke(news.Count == 1 ? $"{all} new from {news[0].Title}" : $"{all} new from {news.Count} lists", "The Grabber is getting them");
+            Followed?.Invoke(news.Count == 1 ? $"{all} new from {news[0].Title}" : $"{all} new from {news.Count} lists", "The Grabber is downloading them");
         }
     }
 

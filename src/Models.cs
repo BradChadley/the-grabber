@@ -304,7 +304,7 @@ public sealed class DownloadItem : Observable
         bool some = state == ItemState.Failed && Req.Playlist && File is not null;   // (whether it is still there is looked at when it is pressed)
         ShowOpen = folder; ShowFolder = state == ItemState.Done && !folder || some;
         FolderText = some ? "Open the folder" : "Show in folder";
-        CrossText = state is ItemState.Done or ItemState.Failed ? "Clear from the list (the file stays)" : "Cancel";
+        CrossText = state is ItemState.Done or ItemState.Failed ? "Clear from the list (your file stays)" : "Cancel";
         (First, Second) = state switch
         {
             ItemState.Done => folder ? ("Open folder", "Remove") : ("Play", "Show in folder"),
@@ -312,7 +312,7 @@ public sealed class DownloadItem : Observable
             ItemState.Paused => ("Resume", "Cancel"),
             _ => ("Pause", "Cancel"),
         };
-        Word = state switch { ItemState.Done => "Done", ItemState.Failed => (Req.Got?.Union(Req.Lent ?? []).Count() ?? 0) is not (> 0 and var got) ? "Did not work" : Req.Total > got ? $"{got} of {Req.Total} came" : "Not all came", _ => "" };
+        Word = state switch { ItemState.Done => "Done", ItemState.Failed => (Req.Got?.Union(Req.Lent ?? []).Count() ?? 0) is not (> 0 and var got) ? "Didn’t work" : Req.Total > got ? $"{got} of {Req.Total} downloaded" : "Some are missing", _ => "" };
         switch (state)
         {
             case ItemState.Queued: Meta = WaitNote ?? (line > 1 ? $"Waiting, {Ordinal(line)} in line" : "Waiting for its turn"); break;
@@ -320,7 +320,7 @@ public sealed class DownloadItem : Observable
             case ItemState.Finishing: Meta = "Finishing the file"; break;
             case ItemState.Paused: Meta = Fraction > 0 ? $"Paused at {Fraction * 100:0}%" : "Paused"; break;
             case ItemState.Done: Fraction = 1; Meta = " · " + string.Join(" · ", new[] { Label, Bytes > 0 ? Words.Size(Bytes) : "", Words.When(When) }.Where(s => s.Length > 0)); break;
-            case ItemState.Failed: Meta = " · " + (Error ?? "No reason given"); break;
+            case ItemState.Failed: Meta = " · " + (Error ?? "The site didn’t say why"); break;
         }
     }
 

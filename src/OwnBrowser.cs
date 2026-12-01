@@ -123,7 +123,7 @@ public static partial class OwnBrowser
     }
     /// <summary>A folder that is a link to somewhere else is not the app's own: nothing is opened on it or removed through it.</summary>
     private static bool Linked(string dir) { var d = new DirectoryInfo(dir); return d.Exists && (d.Attributes.HasFlag(FileAttributes.ReparsePoint) || d.LinkTarget is not null); }
-    private static void MustBeOwn(string profile) { if (Linked(Engine.DataDir) || Linked(Home) || Linked(profile)) throw new IOException("The sign-in folder is a link to somewhere else."); }
+    private static void MustBeOwn(string profile) { if (Linked(Engine.DataDir) || Linked(Home) || Linked(profile)) throw new IOException("The sign-in folder is a link to another place."); }
 
     // ---- the window the user signs in with ------------------------------------------------------------------------
 
@@ -387,12 +387,12 @@ public static partial class OwnBrowser
 /// <summary>The sign-in could not be used, for a reason of the app's own making and in its own words.</summary>
 public sealed class SignInTrouble(string words) : EngineException(words, words)
 {
-    public const string NoBrowser = "The browser you sign in with is not on this PC any more. Choose another way.";
-    public const string StillOpen = "The sign-in window is still open. Close it, then try again.";
-    public const string Unread = "The browser did not hand the sign-in over. Try again in a moment.";
-    public const string Unusable = "The sign-in could not be used. Try again.";
+    public const string NoBrowser = "The browser you sign in with isn’t on this PC anymore. Choose another way.";
+    public const string StillOpen = "The sign-in window is still open. Close it and try again.";
+    public const string Unread = "The browser didn’t share your sign-in. Try again in a moment.";
+    public const string Unusable = "Couldn’t use your sign-in. Try again.";
     private static readonly string[] mine = ["my-chrome", "my-edge", "my-brave"];
-    public static string Closed(string source) => MyBrowser.Named(source) + " is closed. This goes on once it is open.";
-    public static string NoAnswer(string source) => MyBrowser.Named(source) + " did not hand the sign-in over. Try again in a moment.";
+    public static string Closed(string source) => MyBrowser.Named(source) + " is closed. This will continue when you open it.";
+    public static string NoAnswer(string source) => MyBrowser.Named(source) + " didn’t share your sign-in. Try again in a moment.";
     public static bool Is(string? error) => error is NoBrowser or StillOpen or Unread or Unusable || error is not null && mine.Any(s => error == Closed(s) || error == NoAnswer(s));
 }

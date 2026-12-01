@@ -268,7 +268,7 @@ public static class Engine
     }
 
     /// <summary>The reason a try failed belongs to the sign-in it was made with: said of another, it would be untrue.</summary>
-    public const string OtherSignIn = "Another sign-in was chosen meanwhile.";
+    public const string OtherSignIn = "You picked another sign-in in the meantime.";
 
     /// <summary>The site itself would not serve this without a sign-in (not a proxy asking, not a cookie that would not load).</summary>
     public static bool WantsSignIn(string? error)
@@ -362,21 +362,21 @@ public static class Engine
         {
             static bool Linked(DirectoryInfo d) => d.Exists && (d.Attributes.HasFlag(FileAttributes.ReparsePoint) || d.LinkTarget is not null);
             var bin = new DirectoryInfo(Path.GetFullPath(BinDir));
-            if (Linked(bin)) throw new IOException("The engine folder is a link to somewhere else, so nothing was put in it.");
+            if (Linked(bin)) throw new IOException("The download engine’s folder is a link to another place, so nothing was saved in it.");
             // The folders above it too, as long as they are the app's own (inside its home folder, the home included).
             string top = Path.GetFullPath(HomeDir).TrimEnd('\\');
             for (var d = bin.Parent; d is not null; d = d.Parent)
             {
                 string at = d.FullName.TrimEnd('\\');
                 if (!at.Equals(top, StringComparison.OrdinalIgnoreCase) && !at.StartsWith(top + "\\", StringComparison.OrdinalIgnoreCase)) break;
-                if (Linked(d)) throw new IOException("The engine folder is inside a link to somewhere else, so nothing was put in it.");
+                if (Linked(d)) throw new IOException("The download engine’s folder is inside a link to another place, so nothing was saved in it.");
             }
         }
-        catch (Exception e) when (e is UnauthorizedAccessException or ArgumentException) { throw new IOException("The engine folder could not be checked, so nothing was put in it."); }
+        catch (Exception e) when (e is UnauthorizedAccessException or ArgumentException) { throw new IOException("Couldn’t check the download engine’s folder, so nothing was saved in it."); }
     }
     /// <summary>A working file is made new, never reopened: whatever was left under its name (even a link) goes first.</summary>
-    private static void Fresh(string file) { File.Delete(file); if (File.Exists(file)) throw new IOException("A working file could not be cleared: " + file); }
-    private static void MustBeQuiet(string what) { if (AnyRunning()) throw new IOException(what + " is in use, so it was left as it is for now."); }
+    private static void Fresh(string file) { File.Delete(file); if (File.Exists(file)) throw new IOException("Couldn’t remove a temporary file: " + file); }
+    private static void MustBeQuiet(string what) { if (AnyRunning()) throw new IOException(what + " is in use, so it wasn’t updated this time."); }
     public static string? DenoPath { get { Look(); return deno; } }
     public static string? FfmpegPath { get { Look(); return ffmpegDir is null ? null : Path.Combine(ffmpegDir, "ffmpeg.exe"); } }
     private static bool Owns(string path) => Path.GetFullPath(path).StartsWith(Path.GetFullPath(BinDir).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
@@ -432,7 +432,7 @@ public static class Engine
             if (ffmpegDir is not null) { psi.ArgumentList.Add("--ffmpeg-location"); psi.ArgumentList.Add(ffmpegDir); }
             if (deno is not null) { psi.ArgumentList.Add("--js-runtimes"); psi.ArgumentList.Add("deno:" + deno); }
             foreach (var a in args) psi.ArgumentList.Add(a);
-            var p = Process.Start(psi) ?? throw new EngineException("The download engine would not start.");
+            var p = Process.Start(psi) ?? throw new EngineException("The download engine couldn’t start.");
             Jobs.Adopt(p);
             live.Add(p);
             return p;
@@ -507,7 +507,7 @@ public static class Engine
                 if (info.IsPlaylist || signIn) TryDelete(file); else info.InfoFile = file;
                 return info;
             }
-            catch (Exception e) when (e is JsonException or KeyNotFoundException or InvalidOperationException) { TryDelete(file); throw new EngineException("That link could not be read."); }
+            catch (Exception e) when (e is JsonException or KeyNotFoundException or InvalidOperationException) { TryDelete(file); throw new EngineException("Couldn’t read that link."); }
             catch (OperationCanceledException) { TryDelete(file); throw; }
         }
         finally { Done(cookies); }
@@ -628,7 +628,7 @@ public static class Engine
 
     /// <summary>What yt-dlp calls the kind of a file it does not know as video or sound.</summary>
     private const string NotMediaExt = "unknown_video";
-    public const string NotMediaText = "That link is a file, not a video or sound. A browser will download it.";
+    public const string NotMediaText = "That link is a file, not a video or sound. You can download it in your browser.";
 
     public const string ProgressMark = "GRAB|", TitleMark = "GRABT|", ListMark = "GRABL|", FileMark = "GRABF|", IdMark = "GRABI|";
 
@@ -694,7 +694,7 @@ public static class Engine
         if (r.Ids is { Length: > 0 } ids && ids.Sum(id => id.Length + 4) <= MostIdChars && ids.All(id => id.Length > 0))
             only += " & id~='^(" + string.Join('|', ids.Select(Regex.Escape)) + ")$'";
         // "Only the new ones" without its ids would be the whole list: never.
-        else if (r.Adding) throw new EngineException("The new videos of this list could not be named. Paste the list again to take them.");
+        else if (r.Adding) throw new EngineException("Couldn’t pick out the new videos in this list. Paste the list again to get them.");
         // What already came goes by its ids too. There can be more than a command line holds, so then the filter is in a
         // file. (It is one filter: a second one would mean that either is enough.)
         string[] got = [.. (r.Got ?? []).Union(r.Lent ?? [])];
@@ -798,7 +798,7 @@ public static class Engine
     public static async Task<string> CutAsync(Request r, string stage, string file, Action<Process?> running, Action<double> progress, Func<bool> stopped)
     {
         Look();
-        if (ffmpegDir is null) throw new EngineException("ffmpeg is missing, so the part could not be cut out.");
+        if (ffmpegDir is null) throw new EngineException("ffmpeg is missing, so the part couldn’t be cut out.");
         string dir = Path.Combine(stage, CutDir), name = Path.GetFileName(file), clip = Path.Combine(dir, "clip", name), cut = Path.Combine(dir, name);
         if (File.Exists(clip)) { progress(1); return clip; }
         Directory.CreateDirectory(dir);
@@ -821,7 +821,7 @@ public static class Engine
         double length = Math.Max(0.5, r.PartLength);
         Process? started;
         lock (swap) { started = Process.Start(psi); if (started is not null) live.Add(started); }
-        using var p = started ?? throw new EngineException("ffmpeg would not start.");
+        using var p = started ?? throw new EngineException("ffmpeg couldn’t start.");
         Jobs.Adopt(p);
         running(p);
         // A pause or cancel that came in just before the cut started stops it at once.
@@ -839,7 +839,7 @@ public static class Engine
         if (p.ExitCode != 0 || !File.Exists(cut) || new FileInfo(cut).Length == 0)
         {
             TryDelete(cut);
-            throw new CutException("The part could not be cut out" + (error is null ? "." : ": " + (error.Length > 120 ? error[..120] + "…" : error)));
+            throw new CutException("Couldn’t cut out the part" + (error is null ? "." : ": " + (error.Length > 120 ? error[..120] + "…" : error)));
         }
         Directory.CreateDirectory(Path.GetDirectoryName(clip)!);
         File.Move(cut, clip, true);
@@ -869,8 +869,8 @@ public static class Engine
         if (string.IsNullOrWhiteSpace(error) || error == NotMediaText || WantsSignIn(error) || CookieTrouble(error)) return false;
         bool Has(string s) => error.Contains(s, StringComparison.OrdinalIgnoreCase);
         return !(Has("Private video") || Has("Video unavailable") || Has("has been removed") || Has("not available") || Has("No space left") || Has("drive is full")
-            || Has("getaddrinfo") || Has("timed out") || Has("Temporary failure") || Has("Could not reach") || Has("Could not write") || Has("HTTP Error 404") || Has("HTTP Error 410")
-            || Has("HTTP Error 429") || Has("is missing") || Has("would not start") || Has("Canceled") || Has("copyright") || Has("live event will begin") || Has("Premieres in"));
+            || Has("getaddrinfo") || Has("timed out") || Has("Temporary failure") || Has("Couldn’t reach") || Has("Couldn’t write") || Has("HTTP Error 404") || Has("HTTP Error 410")
+            || Has("HTTP Error 429") || Has("is missing") || Has("couldn’t start") || Has("Canceled") || Has("copyright") || Has("live event will begin") || Has("Premieres in"));
     }
 
     /// <summary>Whether a failed try that used saved link details is worth one fresh try: only when the details look stale.</summary>
@@ -881,22 +881,22 @@ public static class Engine
     /// <summary>Turns yt-dlp's error line into a sentence for a person.</summary>
     public static string Plain(string? error)
     {
-        if (string.IsNullOrWhiteSpace(error)) return "Something went wrong and the engine did not say what.";
+        if (string.IsNullOrWhiteSpace(error)) return "Something went wrong, and the download engine didn’t say what.";
         bool Has(string s) => error.Contains(s, StringComparison.OrdinalIgnoreCase);
-        if (Has("Unsupported URL") || Has("is not a valid URL")) return "This site or link is not supported.";
+        if (Has("Unsupported URL") || Has("is not a valid URL")) return "This site or link isn’t supported.";
         if (SignInTrouble.Is(error)) return error;
-        if (SignIn.Length > 0 && CookieTrouble(error)) return $"Could not read the sign-in from {SignInName}.";
-        if (WantsSignIn(error)) return SignIn.Length == 0 || OwnBrowser.Is(SignIn) ? "This one needs a sign-in. Paste its link above to sign in."
-            : SignIn.StartsWith("file:", StringComparison.Ordinal) ? "The site still wants a sign-in. Save a fresh cookies file over the old one."
-            : $"The site still wants a sign-in. Sign in there in {(MyBrowser.Is(SignIn) || OwnBrowser.Is(SignIn) ? MyBrowser.Named(SignIn) : SignInName)}.";
+        if (SignIn.Length > 0 && CookieTrouble(error)) return $"Couldn’t read your sign-in from {SignInName}.";
+        if (WantsSignIn(error)) return SignIn.Length == 0 || OwnBrowser.Is(SignIn) ? "You need to be signed in for this one. Paste its link above to sign in."
+            : SignIn.StartsWith("file:", StringComparison.Ordinal) ? "The site still wants you signed in. Save a new cookies file over the old one."
+            : $"The site still wants you signed in. Sign in to it in {(MyBrowser.Is(SignIn) || OwnBrowser.Is(SignIn) ? MyBrowser.Named(SignIn) : SignInName)}.";
         if (Has("Private video")) return "This video is private.";
-        if (Has("Video unavailable") || Has("has been removed") || Has("not available")) return "This video is not available.";
-        if (Has("HTTP Error 404") || Has("HTTP Error 410")) return "Nothing was found at that link.";
+        if (Has("Video unavailable") || Has("has been removed") || Has("not available")) return "This video isn’t available.";
+        if (Has("HTTP Error 404") || Has("HTTP Error 410")) return "There’s nothing at that link.";
         if (Has("HTTP Error 403")) return "The site refused the request.";
-        if (Has("getaddrinfo") || Has("timed out") || Has("Unable to download webpage") || Has("Connection") || Has("Temporary failure")) return "Could not reach the site. Check the connection and try again.";
-        if (Has("ffmpeg") && Has("not found")) return "ffmpeg is missing, so the file could not be finished.";
+        if (Has("getaddrinfo") || Has("timed out") || Has("Unable to download webpage") || Has("Connection") || Has("Temporary failure")) return "Couldn’t reach the site. Check your connection and try again.";
+        if (Has("ffmpeg") && Has("not found")) return "ffmpeg is missing, so the file couldn’t be finished.";
         if (Has("No space left")) return "The drive is full.";
-        if (Has("HTTP Error 429")) return "The site is turning requests away for now. Try again in a while.";
+        if (Has("HTTP Error 429")) return "The site is turning requests away right now. Try again in a while.";
         // "ERROR: [youtube] abc123: Some reason" -> "Some reason"
         string text = error.StartsWith("ERROR:", StringComparison.Ordinal) ? error[6..].Trim() : error;
         if (text.StartsWith('[') && text.IndexOf("]: ", StringComparison.Ordinal) is > 0 and var end) text = text[(end + 3)..];
@@ -930,7 +930,7 @@ public static class Engine
             ZipFile.ExtractToDirectory(zip, fresh);
             TryDelete(zip);
             string exe = Path.Combine(fresh, "yt-dlp.exe");
-            if (!File.Exists(exe) || new FileInfo(exe).Length < 1 << 20) { Directory.Delete(fresh, true); throw new IOException("The download did not hold yt-dlp."); }
+            if (!File.Exists(exe) || new FileInfo(exe).Length < 1 << 20) { Directory.Delete(fresh, true); throw new IOException("yt-dlp wasn’t in the download."); }
             lock (swap)
             {
                 MustBeQuiet("The engine");
@@ -968,7 +968,7 @@ public static class Engine
                     foreach (var entry in archive.Entries)
                         if (names.Contains(entry.Name)) entry.ExtractToFile(Path.Combine(BinDir, entry.Name + ".new"), false);
                 if (names.Any(n => !File.Exists(Path.Combine(BinDir, n + ".new")) || new FileInfo(Path.Combine(BinDir, n + ".new")).Length < 1 << 20))
-                    throw new IOException("The download did not hold ffmpeg.");
+                    throw new IOException("ffmpeg wasn’t in the download.");
                 // The two go in together or not at all: an ffmpeg and ffprobe of different builds are never left side by side.
                 lock (swap)
                 {
@@ -1014,10 +1014,10 @@ public static class Engine
                 string stated = await Net.Http.GetStringAsync(DenoDownload + ".sha256sum", limit.Token);
                 string have;
                 await using (var read = File.OpenRead(zip)) have = Convert.ToHexString(await System.Security.Cryptography.SHA256.HashDataAsync(read, limit.Token));
-                if (!stated.Contains(have, StringComparison.OrdinalIgnoreCase)) throw new InvalidDataException("The deno download does not match its makers' checksum.");
+                if (!stated.Contains(have, StringComparison.OrdinalIgnoreCase)) throw new InvalidDataException("The deno download doesn’t match its makers’ checksum.");
                 using (var archive = ZipFile.OpenRead(zip))
-                    (archive.GetEntry("deno.exe") ?? throw new InvalidDataException("The download did not hold deno.")).ExtractToFile(fresh, false);
-                if (new FileInfo(fresh).Length < 10 << 20) throw new InvalidDataException("The download did not hold deno.");
+                    (archive.GetEntry("deno.exe") ?? throw new InvalidDataException("deno wasn’t in the download.")).ExtractToFile(fresh, false);
+                if (new FileInfo(fresh).Length < 10 << 20) throw new InvalidDataException("deno wasn’t in the download.");
                 lock (swap) { MustBeQuiet("deno"); File.Move(fresh, Path.Combine(BinDir, "deno.exe"), true); looked = false; }
             }
             finally { TryDelete(zip); TryDelete(fresh); }
@@ -1116,7 +1116,7 @@ public static class Engine
         if (Directory.Exists(stage))
         {
             if (OwnsStage(r, id)) return stage;
-            throw new IOException("A folder with this download's working name is already there and is not its own.");
+            throw new IOException("Another folder already has the name this download needs for its temporary files.");
         }
         var made = Directory.CreateDirectory(stage);
         File.WriteAllText(Path.Combine(stage, StageMark), id);
@@ -1194,7 +1194,7 @@ public static class Engine
     /// </summary>
     public static (string? File, long Bytes, string? Error) Deliver(Request r, string id, string? announced, string? listName, Func<bool> stop, List<(string From, string To)> moved, HashSet<string>? only = null, Action<string, string>? landed = null, string? into = null, bool keep = false)
     {
-        const string nothing = "The engine finished but made no file.";
+        const string nothing = "The download engine finished, but there’s no file.";
         if (!OwnsStage(r, id)) return (null, 0, nothing);
         string stage = StagePath(r, id);
         // With "only", just the files the engine finished and named: what a failed video left half-made is not delivered.
@@ -1315,7 +1315,7 @@ public static class Engine
     /// <summary>A part cut here: only the clip leaves the working folder (the whole video it came from stays behind and goes with it).</summary>
     public static (string? File, long Bytes, string? Error) DeliverClip(Request r, string id, string clip, Func<bool> stop)
     {
-        if (!OwnsStage(r, id) || !File.Exists(clip)) return (null, 0, "The engine finished but made no file.");
+        if (!OwnsStage(r, id) || !File.Exists(clip)) return (null, 0, "The download engine finished, but there’s no file.");
         Directory.CreateDirectory(r.Dir);
         if (stop()) return (null, 0, "Canceled.");
         string to = MoveFree(clip, Path.Combine(r.Dir, Path.GetFileName(clip)), folder: false);

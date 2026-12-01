@@ -93,7 +93,7 @@ public static partial class MyBrowser
     private static void Put()
     {
         string exe = Environment.ProcessPath ?? throw new IOException();
-        if (Linked(Engine.DataDir) || Linked(Dir) || Linked(Extension)) throw new IOException("The folder is a link to somewhere else.");
+        if (Linked(Engine.DataDir) || Linked(Dir) || Linked(Extension)) throw new IOException("The folder is a link to another place.");
         Directory.CreateDirectory(Extension);
         Put(Path.Combine(Extension, "manifest.json"), Manifest());
         Put(Path.Combine(Extension, "bridge.js"), Text("bridge.js").Replace("@HOST@", Host).Replace("@VERSION@", Version));

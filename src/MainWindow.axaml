@@ -8,7 +8,7 @@
   <Window.Resources>
     <DataTemplate x:Key="SettingsRows" x:DataType="l:MainViewModel">
       <StackPanel>
-          <Border Classes="row set" BorderThickness="0" ToolTip.Tip="The Grabber looks for a newer version of itself once a day">
+          <Border Classes="row set" BorderThickness="0" ToolTip.Tip="The Grabber checks for a newer version once a day">
             <Grid ColumnDefinitions="30,108,*,Auto">
               <Path Classes="sym" Data="M8,1.5 L8,10 M4.5,6.8 L8,10.3 L11.5,6.8 M2.5,14 L13.5,14" />
               <TextBlock Grid.Column="1" Classes="muted" Text="The Grabber" VerticalAlignment="Center" />
@@ -16,7 +16,7 @@
               <Button Grid.Column="3" Classes="link main" Content="{Binding AppWord}" Click="AppClick" IsVisible="{Binding HasAppWord}" Margin="0,0,-8,0" />
             </Grid>
           </Border>
-          <Border Classes="row set" ToolTip.Tip="yt-dlp does the downloading. The Grabber keeps it and its helpers up to date by itself, once a day, and updates it and tries again when a download fails">
+          <Border Classes="row set" ToolTip.Tip="yt-dlp does the downloading. The Grabber updates it and its helpers once a day, and if a download fails, it updates yt-dlp and tries again">
             <Grid ColumnDefinitions="30,108,*,Auto">
               <Path Classes="sym" Data="M9.2,1.2 L3.2,9 L7.6,9 L6.6,14.8 L12.8,6.8 L8.3,6.8 Z" />
               <TextBlock Grid.Column="1" Classes="muted" Text="Engine" VerticalAlignment="Center" />
@@ -24,7 +24,7 @@
               <Button Grid.Column="3" Classes="link main" Content="Update" Click="UpdateEngineClick" Margin="0,0,-8,0" />
             </Grid>
           </Border>
-          <Border Classes="row set" ToolTip.Tip="yt-dlp's two helpers: deno reads YouTube's pages, ffmpeg joins picture and sound. The app's own copies are kept up to date; ones you installed yourself are left alone">
+          <Border Classes="row set" ToolTip.Tip="yt-dlp’s two helpers: deno reads YouTube’s pages, and ffmpeg joins the picture and sound. The app keeps its own copies up to date and leaves alone any you installed yourself">
             <Grid ColumnDefinitions="30,108,*">
               <Path Classes="sym" Data="M2,5 L14,5 M2,11 L14,11 M5,2.5 L5,7.5 M11,8.5 L11,13.5" />
               <TextBlock Grid.Column="1" Classes="muted" Text="Helpers" VerticalAlignment="Center" />
@@ -39,7 +39,7 @@
               <Button Grid.Column="3" Classes="link" Content="Change" Click="AtOnceClick" Margin="0,0,-8,0" />
             </Grid>
           </Border>
-          <Border Classes="row set" ToolTip.Tip="Leaves room on the line for everything else. Applies to downloads that start after the change">
+          <Border Classes="row set" ToolTip.Tip="Leaves some of your connection for everything else. Applies to downloads you start after changing it">
             <Grid ColumnDefinitions="30,108,*,Auto">
               <Path Classes="sym" Data="M2,12.5 A6.2,6.2 0 1 1 14,12.5 M8,12 L10.8,6.6" />
               <TextBlock Grid.Column="1" Classes="muted" Text="Speed limit" VerticalAlignment="Center" />
@@ -55,7 +55,7 @@
               <Button Grid.Column="3" Classes="link" Content="Change" Click="SignInClick" Margin="0,0,-8,0" />
             </Grid>
           </Border>
-          <Border Classes="row set" IsVisible="{Binding HasMySites}" ToolTip.Tip="Sites your browser lets The Grabber use your sign-in for, only while it grabs from them">
+          <Border Classes="row set" IsVisible="{Binding HasMySites}" ToolTip.Tip="Sites where your browser lets The Grabber use your sign-in, and only while it’s grabbing from them">
             <Grid ColumnDefinitions="30,108,*,Auto">
               <Path Classes="sym" Data="M2.5,5 H5.6 C5,2 9,2 8.4,5 H11.5 V8 C14.5,7.4 14.5,11.4 11.5,10.8 V13.8 H2.5 Z" />
               <TextBlock Grid.Column="1" Classes="muted" Text="Its sites" VerticalAlignment="Center" />
@@ -71,7 +71,7 @@
                     <Path Classes="sym" Data="M8,1.7 A6.3,6.3 0 1 1 8,14.3 A6.3,6.3 0 1 1 8,1.7 Z M1.7,8 L14.3,8 M8,1.7 C5.5,4.5 5.5,11.5 8,14.3 M8,1.7 C10.5,4.5 10.5,11.5 8,14.3" />
                     <TextBlock Grid.Column="1" Classes="muted" Text="{Binding Name}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Margin="0,0,8,0" ToolTip.Tip="{Binding Name}" />
                     <TextBlock Grid.Column="2" Text="{Binding Detail}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
-                    <Button Grid.Column="3" Classes="link" Content="Forget" Click="ForgetSiteClick" Margin="0,0,-8,0" ToolTip.Tip="Removes this sign-in from the PC" />
+                    <Button Grid.Column="3" Classes="link" Content="Forget" Click="ForgetSiteClick" Margin="0,0,-8,0" ToolTip.Tip="Removes this sign-in from your PC" />
                   </Grid>
                 </Border>
               </DataTemplate>
@@ -110,7 +110,7 @@
               <Button Grid.Column="3" Classes="link" Content="Change" Click="NamesClick" Margin="0,0,-8,0" />
             </Grid>
           </Border>
-          <Border Classes="row set" ToolTip.Tip="A bookmark for your browser's bookmarks bar: on a video page, it sends the page to The Grabber">
+          <Border Classes="row set" ToolTip.Tip="A bookmark for your browser’s bookmarks bar. Click it on a video page to send that page to The Grabber">
             <Grid ColumnDefinitions="30,108,*,Auto">
               <Path Classes="sym" Data="M8,1.7 A6.3,6.3 0 1 1 8,14.3 A6.3,6.3 0 1 1 8,1.7 Z M1.7,8 L14.3,8 M8,1.7 C5.5,4.5 5.5,11.5 8,14.3 M8,1.7 C10.5,4.5 10.5,11.5 8,14.3" />
               <TextBlock Grid.Column="1" Classes="muted" Text="From browser" VerticalAlignment="Center" />
@@ -118,7 +118,7 @@
               <Button Grid.Column="3" Classes="link main" Content="Set it up" Click="BrowserClick" Margin="0,0,-8,0" />
             </Grid>
           </Border>
-          <Border Classes="row set" ToolTip.Tip="Lists and channels whose new videos come in by themselves. Each is looked at once a day while The Grabber is open">
+          <Border Classes="row set" ToolTip.Tip="Lists and channels whose new videos download by themselves. Each is checked once a day while The Grabber is open">
             <Grid ColumnDefinitions="30,108,*,Auto">
               <Path Classes="sym" Data="M2,13.5 A11.5,11.5 0 0 0 13.5,2 M2,9.5 A7.5,7.5 0 0 0 9.5,2 M2,5.5 A3.5,3.5 0 0 0 5.5,2" />
               <TextBlock Grid.Column="1" Classes="muted" Text="Following" VerticalAlignment="Center" />
@@ -137,14 +137,14 @@
                           <TextBlock Text="{Binding Title}" TextTrimming="CharacterEllipsis" />
                           <TextBlock Classes="muted" Text="{Binding Detail}" FontSize="13" TextTrimming="CharacterEllipsis" />
                         </StackPanel>
-                        <Button Grid.Column="1" Classes="link" Content="Stop" Click="StopFollowClick" Margin="0,0,-8,0" ToolTip.Tip="Stop following (what came in stays)" />
+                        <Button Grid.Column="1" Classes="link" Content="Stop" Click="StopFollowClick" Margin="0,0,-8,0" ToolTip.Tip="Stop following (your videos stay)" />
                       </Grid>
                     </Border>
                   </DataTemplate>
                 </ItemsControl.ItemTemplate>
               </ItemsControl>
               <Border Classes="row set">
-                <Button Classes="link main" Content="Look now" Click="LookNowClick" HorizontalAlignment="Right" Margin="0,0,-8,0" />
+                <Button Classes="link main" Content="Check now" Click="LookNowClick" HorizontalAlignment="Right" Margin="0,0,-8,0" />
               </Border>
             </StackPanel>
           </l:Reveal>
@@ -244,7 +244,7 @@
                   <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Spacing="10" Margin="0,0,0,14">
                     <Path Data="M2.5,8.5 L6.3,12.2 L13.5,4" Stroke="{StaticResource Ok}" StrokeThickness="1.8" StrokeLineCap="Round" StrokeJoin="Round" Width="16" Height="16" VerticalAlignment="Center" />
                     <TextBlock Text="{Binding SetupBackText}" VerticalAlignment="Center" />
-                    <Button Classes="link main" Click="GoOnClick" AutomationProperties.Name="Go on with it" ToolTip.Tip="Uses the profile that was connected before">
+                    <Button Classes="link main" Click="GoOnClick" AutomationProperties.Name="Go on with it" ToolTip.Tip="Uses the profile you connected before">
                       <StackPanel Orientation="Horizontal" Spacing="7">
                         <TextBlock Text="Go on" VerticalAlignment="Center" />
                         <Path Data="M2,7 L12,7 M8,3 L12,7 L8,11" Stroke="{StaticResource Loud}" StrokeThickness="1.5" StrokeLineCap="Round" StrokeJoin="Round" Width="14" Height="14" VerticalAlignment="Center" />
@@ -260,13 +260,13 @@
                         <Path Data="M2.5,8.5 L6.3,12.2 L13.5,4" Stroke="{StaticResource Ok}" StrokeThickness="1.8" StrokeLineCap="Round" StrokeJoin="Round" Width="16" Height="16" HorizontalAlignment="Left" VerticalAlignment="Center" IsVisible="{Binding SetupThere}" />
                         <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
                           <TextBlock Text="Click" Margin="0,0,7,0" VerticalAlignment="Center" IsVisible="{Binding SetupGoing}" />
-                          <Button Classes="link main" Click="GoThereClick" Padding="0,6" Margin="0" AutomationProperties.Name="{Binding SetupAddress}" ToolTip.Tip="Copies the address and opens a new tab to paste it into">
+                          <Button Classes="link main" Click="GoThereClick" Padding="0,6" Margin="0" AutomationProperties.Name="{Binding SetupAddress}" ToolTip.Tip="Copies the address and opens a new tab where you can paste it">
                             <TextBlock Text="{Binding SetupAddress}" FontSize="15" TextDecorations="Underline" />
                           </Button>
                           <TextBlock Text="then" Margin="7,0,9,0" VerticalAlignment="Center" IsVisible="{Binding SetupKeys}" />
                           <Border Classes="key" IsVisible="{Binding SetupKeys}"><TextBlock Text="Ctrl V" /></Border>
                           <Border Classes="key" Margin="6,0,0,0" IsVisible="{Binding SetupKeys}"><TextBlock Text="Enter" /></Border>
-                          <TextBlock Classes="bad" Text="It could not be copied. Click it again" Margin="10,0,0,0" VerticalAlignment="Center" IsVisible="{Binding SetupUncopied}" />
+                          <TextBlock Classes="bad" Text="Couldn’t copy it. Click it again" Margin="10,0,0,0" VerticalAlignment="Center" IsVisible="{Binding SetupUncopied}" />
                         </StackPanel>
                       </Grid>
                     </Border>
@@ -275,7 +275,7 @@
                         <Border Classes="row set" Padding="18,0">
                           <Grid ColumnDefinitions="30,*,Auto">
                             <TextBlock Text="2" Foreground="{StaticResource Loud}" FontWeight="SemiBold" VerticalAlignment="Center" />
-                            <TextBlock Grid.Column="1" Text="Switch on Developer mode there" VerticalAlignment="Center" />
+                            <TextBlock Grid.Column="1" Text="Turn on Developer mode there" VerticalAlignment="Center" />
                             <Border Grid.Column="2" Width="34" Height="18" CornerRadius="9" Background="{StaticResource Loud}" AutomationProperties.AccessibilityView="Raw"><Ellipse Width="12" Height="12" Fill="{StaticResource OnLoud}" HorizontalAlignment="Right" Margin="0,0,3,0" /></Border>
                           </Grid>
                         </Border>
@@ -283,12 +283,12 @@
                           <StackPanel Spacing="18">
                             <Grid ColumnDefinitions="30,*">
                               <TextBlock Text="3" Foreground="{StaticResource Loud}" FontWeight="SemiBold" VerticalAlignment="Center" />
-                              <TextBlock Grid.Column="1" Text="Give it The Grabber, either way" VerticalAlignment="Center" />
+                              <TextBlock Grid.Column="1" Text="Add The Grabber, either way" VerticalAlignment="Center" />
                             </Grid>
                             <Grid ColumnDefinitions="*,Auto,*">
                               <StackPanel Spacing="10">
                                 <Border Classes="tile" Name="SetupTile" HorizontalAlignment="Center" Width="168" Height="96" CornerRadius="12" Background="{StaticResource Card2}" Cursor="Hand" IsHitTestVisible="{Binding SetupLive}"
-                                        PointerPressed="TilePressed" PointerMoved="TileMoved" PointerReleased="TileReleased" AutomationProperties.Name="The extension's folder, to drag">
+                                        PointerPressed="TilePressed" PointerMoved="TileMoved" PointerReleased="TileReleased" AutomationProperties.Name="The extension’s folder, to drag">
                                   <Panel Opacity="{Binding SetupTileShare}">
                                     <Rectangle RadiusX="12" RadiusY="12" Stroke="{StaticResource LineHot}" StrokeThickness="1.5" StrokeDashArray="4,3" />
                                     <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="9">
@@ -307,7 +307,7 @@
                                 <Border HorizontalAlignment="Center" Width="168" Height="96" CornerRadius="12" Background="{StaticResource Card2}">
                                   <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="6">
                                     <TextBlock Text="Load unpacked" FontWeight="SemiBold" HorizontalAlignment="Center" />
-                                    <Button Classes="link main" Click="CopyFolderClick" HorizontalAlignment="Center" AutomationProperties.Name="Copy the folder's address">
+                                    <Button Classes="link main" Click="CopyFolderClick" HorizontalAlignment="Center" AutomationProperties.Name="Copy the folder’s address">
                                       <StackPanel Orientation="Horizontal" Spacing="7">
                                         <Path Data="M5.5,5.5 H13.5 V13.5 H5.5 Z M3,10.5 H2.5 V2.5 H10.5 V3" Stroke="{StaticResource Loud}" StrokeThickness="1.4" StrokeLineCap="Round" StrokeJoin="Round" Width="16" Height="16" VerticalAlignment="Center" />
                                         <TextBlock Text="{Binding FolderWord}" VerticalAlignment="Center" />
@@ -315,7 +315,7 @@
                                     </Button>
                                   </StackPanel>
                                 </Border>
-                                <TextBlock Classes="muted" FontSize="14" HorizontalAlignment="Center" Text="Press it there, paste, Select Folder" />
+                                <TextBlock Classes="muted" FontSize="14" HorizontalAlignment="Center" Text="Click it there, paste, then Select Folder" />
                               </StackPanel>
                             </Grid>
                             <TextBlock Classes="dim" FontSize="13" HorizontalAlignment="Center" Text="{Binding SetupNote}" />
@@ -326,7 +326,7 @@
                   </StackPanel>
                 </Border>
                 <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Spacing="10" Margin="0,10,0,0">
-                <Button Classes="link" Content="I'm there" Click="SayThereClick" IsVisible="{Binding SetupGoing}" ToolTip.Tip="The next steps come by themselves; press this if they do not" />
+                <Button Classes="link" Content="I’m there" Click="SayThereClick" IsVisible="{Binding SetupGoing}" ToolTip.Tip="The next steps show up by themselves. Click this if they don’t" />
                 <Button Classes="link" Click="CancelSetupClick" AutomationProperties.Name="Cancel connecting">
                   <StackPanel Orientation="Horizontal" Spacing="7">
                     <Path Data="M1,1 L9,9 M9,1 L1,9" Stroke="{StaticResource Muted}" StrokeThickness="1.5" StrokeLineCap="Round" Width="10" Height="10" VerticalAlignment="Center" />
@@ -435,17 +435,17 @@
                 <Grid ColumnDefinitions="130,*,Auto">
                   <TextBlock Classes="muted" Text="Only new ones" VerticalAlignment="Center" />
                   <TextBlock Grid.Column="1" Classes="arrive" Classes.in="{Binding RestIn}" Text="{Binding NewText}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
-                  <ToggleButton Grid.Column="2" Classes="sw arrive" Classes.in="{Binding RestIn}" IsChecked="{Binding NewOnly}" ToolTip.Tip="Leaves out the videos of this list you have downloaded before. Remembered for this list." />
+                  <ToggleButton Grid.Column="2" Classes="sw arrive" Classes.in="{Binding RestIn}" IsChecked="{Binding NewOnly}" ToolTip.Tip="Leaves out videos you’ve already downloaded from this list. Remembered for this list." />
                 </Grid>
               </Border>
               <Border Classes="row" IsVisible="{Binding ShowNew}">
                 <Grid ColumnDefinitions="130,*,Auto">
                   <TextBlock Classes="muted" Text="Follow" VerticalAlignment="Center" />
                   <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center" ClipToBounds="True">
-                    <TextBlock Text="New videos come in by themselves" />
-                    <TextBlock Classes="muted" Text="looked at once a day" FontSize="13" VerticalAlignment="Center" />
+                    <TextBlock Text="New videos download by themselves" />
+                    <TextBlock Classes="muted" Text="checked once a day" FontSize="13" VerticalAlignment="Center" />
                   </StackPanel>
-                  <ToggleButton Grid.Column="2" Classes="sw arrive" Classes.in="{Binding RestIn}" IsChecked="{Binding Following}" ToolTip.Tip="From now on, new videos in this list are downloaded by themselves, the way you chose here. Stop it in Settings, under Following." />
+                  <ToggleButton Grid.Column="2" Classes="sw arrive" Classes.in="{Binding RestIn}" IsChecked="{Binding Following}" ToolTip.Tip="From now on, new videos in this list download by themselves, the way you chose here. You can stop it in Settings, under Following." />
                 </Grid>
               </Border>
               <Border Classes="row" IsVisible="{Binding ShowPick}">
@@ -552,7 +552,7 @@
           <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center" Spacing="4" Margin="0,0,-4,0">
             <Button Classes="link main" Content="Try all again" Click="TryAllClick" IsVisible="{Binding HasManyFailed}" />
             <!-- Clear all: a sweep of lines with a cross. Takes the finished and failed rows off the list (the files stay); Ctrl+Z brings them back. -->
-            <Button Classes="icon" Click="ClearAllClick" IsVisible="{Binding HasEnded}" ToolTip.Tip="Clear finished from the list (files stay, Ctrl+Z brings them back)" AutomationProperties.Name="Clear finished from the list">
+            <Button Classes="icon" Click="ClearAllClick" IsVisible="{Binding HasEnded}" ToolTip.Tip="Clear finished downloads from the list (your files stay, and Ctrl+Z brings them back)" AutomationProperties.Name="Clear finished from the list">
               <Path Data="M1.2,3.5 L12.8,3.5 M1.2,7 L7.2,7 M1.2,10.5 L5.6,10.5 M9.2,7.6 L12.8,11.2 M12.8,7.6 L9.2,11.2" StrokeThickness="1.5" StrokeLineCap="Round" />
             </Button>
           </StackPanel>

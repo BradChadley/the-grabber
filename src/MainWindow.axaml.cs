@@ -1052,7 +1052,7 @@ internal static class Demo
             while (vm.Items.Any(i => i.State is not (ItemState.Done or ItemState.Failed)) && look.Elapsed < TimeSpan.FromSeconds(300)) await Task.Delay(100);
             foreach (var item in vm.Items) Note($"{item.State} | {item.Title} | {item.Word}{item.Meta} | {item.File}");
             vm.LookNow(); await Task.Delay(500);
-            while (vm.FollowingText == "Looking now" && look.Elapsed < TimeSpan.FromSeconds(360)) await Task.Delay(100);
+            while (vm.FollowingText == "Checking now" && look.Elapsed < TimeSpan.FromSeconds(360)) await Task.Delay(100);
             while (vm.Items.Any(i => i.State is not (ItemState.Done or ItemState.Failed)) && look.Elapsed < TimeSpan.FromSeconds(400)) await Task.Delay(100);
             Note($"looked again | rows {vm.Items.Count} | {vm.FollowingText}");
             foreach (var item in vm.Items) Note($"{item.State} | {item.Title} | {item.Word}{item.Meta} | {item.File}");
@@ -1060,7 +1060,7 @@ internal static class Demo
             for (int more = 3; more <= 4; more++)
             {
                 vm.LookNow(); await Task.Delay(500);
-                while ((vm.FollowingText == "Looking now" || vm.Items.Any(i => i.State is ItemState.Queued or ItemState.Running)) && look.Elapsed < TimeSpan.FromSeconds(460)) await Task.Delay(100);
+                while ((vm.FollowingText == "Checking now" || vm.Items.Any(i => i.State is ItemState.Queued or ItemState.Running)) && look.Elapsed < TimeSpan.FromSeconds(460)) await Task.Delay(100);
                 Note($"look {more} | rows {vm.Items.Count(i => !i.Gone)} | {string.Join(" , ", vm.Items.Where(i => !i.Gone).Select(i => i.State + " " + i.Title))}");
                 MainViewModel.UndoSeconds = 1;
                 if (more == 3) foreach (var gone1 in vm.Items.Where(i => i.State == ItemState.Failed).ToArray()) vm.Remove(gone1);
