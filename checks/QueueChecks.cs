@@ -72,5 +72,57 @@ internal static class QueueChecks
         vm.Status = 3;
         vm.ClearEnded();
         Check(Store.Load().Items.Count == 25 && vm.Items.Count(i => i.State == ItemState.Failed) == 2, "Completed filter preserves failures");
+
+        Check(MainViewModel.Links("https://youtu.be/Ab1c2d3e4f5?t=8 https://www.youtube.com/watch?v=Ab1c2d3e4f5 https://youtube.com/shorts/Ab1c2d3e4f5").Length == 1, "YouTube aliases");
+        Check(MainViewModel.Links("https://twitter.com/name/status/123?t=99 https://x.com/name/status/123").Length == 1, "X aliases");
+        Check(MainViewModel.Links("https://www.instagram.com/reel/Ab_C/ https://instagram.com/p/Ab_C/?ref=abc").Length == 1, "Instagram aliases");
+        Check(MainViewModel.Links("https://example.org/a?v=1 https://example.org/a?v=2").Length == 2, "Preserve query IDs");
+        Check(MainViewModel.Links("https://youtu.be/Ab1c2d3e4f5 https://youtube.com/watch?v=Ab1c2d3e4f5&list=other").Length == 2, "Keep playlist context");
+
+        vm = new MainViewModel(new Saved());
+        for (int n = 0; n < 1000; n++)
+            vm.Items.Add(new DownloadItem { Id = n.ToString(), Title = $"row {n}", State = ItemState.Queued });
+        vm.ChangePage(0);
+        Check(vm.PageRows.Count == 40 && vm.PageText == "Page 1 of 25", "Bound large queue");
+        vm.ChangePage(24);
+        Check(vm.PageRows.Last().Id == "999" && !vm.NextPage, "Last page");
+        vm.Query = "row 999";
+        Check(vm.PageRows.Count == 1 && vm.PageRows[0].Id == "999", "Search across pages");
+        vm.Query = "";
+        vm.PauseAll();
+        Check(vm.Items.All(i => i.State == ItemState.Paused), "Pause across pages");
+        vm.ResumeAll();
+        Check(vm.Items.All(i => i.State == ItemState.Queued), "Resume across pages");
+
+        vm = new MainViewModel(new Saved());
+        for (int n = 0; n < 5; n++)
+            vm.Items.Add(new DownloadItem { Id = n.ToString(), Title = n == 1 ? "hidden" : "visible", State = n == 3 ? ItemState.Running : ItemState.Queued });
+        vm.Query = "visible";
+        vm.MoveQueued(vm.Items[0],vm.Items[4]);
+        Check(string.Concat(vm.Items.Select(i => i.Id)) == "21430", "Drop preserves hidden and running positions");
+        vm.Items[4].State = ItemState.Paused;
+        vm.MoveQueued(vm.Items[4],vm.Items[0]);
+        Check(string.Concat(vm.Items.Select(i => i.Id)) == "01234", "Reverse drag including paused");
+        vm.MoveQueued(vm.Items[3],vm.Items[2]);
+        Check(vm.Items[3].Id == "3", "Cannot move a running row");
+        vm.SaveNow();
+        Check(string.Concat(Store.Load().Items.Select(i => i.Id)) == "01234", "Persist drag order");
+
+        vm = new MainViewModel(new Saved());
+        DownloadItem Transfer(string name, ItemState state) => new() { Title = name, State = state, Req = new Request { ExpectBytes = 12 << 20 } };
+        var a = Transfer("a", ItemState.Running);
+        var b = Transfer("b", ItemState.Running);
+        a.Feed("GRAB|downloading|4194304|12582912|NA|1048576");
+        b.Feed("GRAB|downloading|4194304|12582912|NA|1048576");
+        vm.Items.Add(a); vm.Items.Add(b); vm.Items.Add(Transfer("c", ItemState.Queued)); vm.Items.Add(Transfer("d", ItemState.Paused));
+        vm.Query = "a";
+        Check(vm.TransferText.Contains("2 MB/s") && vm.TransferText.Contains("14 sec left"), "Combined rate and time include hidden work, exclude paused");
+        vm.Items[2].Req.ExpectBytes = 0;
+        vm.UpdateTransfer();
+        Check(vm.TransferText.Contains("time unknown"), "No invented estimate for unread transfers");
+        a.Feed("GRAB|finished|12582912|12582912|NA|1048576");
+        b.ResetProgress();
+        vm.UpdateTransfer();
+        Check(vm.TransferText == "", "Clear speed after completion or reset");
     }
 }

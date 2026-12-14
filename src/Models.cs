@@ -136,7 +136,23 @@ public sealed class DownloadItem : Observable
 
     // What the engine last said. Written by the reading thread, read by the window's clock a few times a second.
     private readonly object gate = new();
-    private long fileDone, fileTotal, earlier;
+    private long fileDone, fileTotal, earlier, lastSample;
+    public bool Reorderable => State is ItemState.Queued or ItemState.Paused;
+
+    // A stalled transfer must not keep contributing its last speed indefinitely.
+    internal (double Rate, long? Remaining) Transfer()
+    {
+        lock (gate)
+        {
+            bool running = State == ItemState.Running;
+            double rate = running && cutAt < 0 && speed > 0 && double.IsFinite(speed) && Environment.TickCount64 - lastSample < 5000 ? speed : 0;
+            if (Req.Playlist || IsList || count > 1 || Req.IsPart || State == ItemState.Finishing) return (rate, null);
+            long size = Math.Max(Req.ExpectBytes, earlier + fileTotal);
+            long left = size - earlier - fileDone;
+            if (!running && Req.ExpectBytes > 0) left = (long)(Req.ExpectBytes * (1 - Fraction));
+            return (rate, left > 0 ? left : null);
+        }
+    }
     private double speed;
     private int index, count;
     private string? nowTitle, announced, listName;
@@ -176,7 +192,8 @@ public sealed class DownloadItem : Observable
             lock (gate)
             {
                 long done = Long(p[2]), total = Long(p[3]); if (total == 0) total = Long(p[4]);
-                if (p[1] == "finished") { earlier += Math.Max(done, total); fileDone = fileTotal = 0; }
+                lastSample = Environment.TickCount64;
+                if (p[1] == "finished") { speed = 0; earlier += Math.Max(done, total); fileDone = fileTotal = 0; }
                 else { fileDone = done; fileTotal = total; speed = double.TryParse(p[5], out var s) ? s : 0; if (speed > 0) { speedSum += speed; speedCount++; } }
                 dirty = true;
             }
@@ -291,6 +308,7 @@ public sealed class DownloadItem : Observable
 
     public void Refresh()
     {
+        Raise(nameof(Reorderable));
         if (state != ItemState.Queued) { line = 0; CanJump = false; }
         IsActive = state is ItemState.Queued or ItemState.Running or ItemState.Finishing or ItemState.Paused;
         IsDone = state == ItemState.Done; IsFailed = state == ItemState.Failed;

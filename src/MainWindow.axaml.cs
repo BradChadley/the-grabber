@@ -22,6 +22,7 @@ public partial class MainWindow : Window
         DataContext = vm;
         // A check or a picture of the app opens behind whatever the person at the PC is doing, and takes no typing from them.
         if (Demo.On || Demo.Checking) ShowActivated = false;
+        scrollDrag.Tick += ScrollDrag;
         Boot();
         // The window is as tall as what is in it: short with only the name and the box, growing as a link's card or
         // the list of downloads eases in (it follows them frame by frame), up to nearly the height of the screen, past
@@ -40,7 +41,8 @@ public partial class MainWindow : Window
         PropertyChanged += (_, e) => { if (e.Property == WindowStateProperty && e.OldValue is (WindowState.Maximized or WindowState.FullScreen) && WindowState == WindowState.Normal) Dispatcher.UIThread.Post(() => { if (WindowState == WindowState.Normal) Refit(); }, DispatcherPriority.Background); };
         PositionChanged += (_, _) => { if (WindowState == WindowState.Normal && Screens.ScreenFromWindow(this) is { } on) MaxHeight = Math.Max(MinHeight, on.WorkingArea.Height / on.Scaling - 48); };
         SettingsLink.PointerEntered += (_, _) => MakeRows();
-        SizeChanged += (_, _) => KeepOnScreen();
+        SizeChanged += (_, _) => { FitPage(ClientSize.Width); KeepOnScreen(); };
+        FitPage(Width);
         if (Reveal.Still) Classes.Add("still");
         Activated += async (_, _) => { Notice.Hide(Handle); vm.Returned(); await LookAtClipboard(); };
         // A link dragged from a browser can be dropped anywhere on the window.
@@ -141,10 +143,24 @@ public partial class MainWindow : Window
     {
         if (Screens.Primary is not { } screen) { WindowStartupLocation = WindowStartupLocation.CenterScreen; return; }
         var area = screen.WorkingArea; double scale = screen.Scaling;
+        double available = area.Width / scale;
+        if (vm.SavedSize.Width < MinWidth) Width = Math.Clamp(available * 0.64, 880, 2460);
+        Width = Math.Min(Width, Math.Max(MinWidth, available - 48));
         MaxHeight = Math.Max(MinHeight, area.Height / scale - 48);
         int x = area.X + (int)((area.Width - Width * scale) / 2);
         int y = area.Y + (int)Math.Max(24 * scale, (area.Height - 760 * scale) / 2);
         Position = new PixelPoint(x, y);
+    }
+
+    // Avalonia already accounts for Windows DPI. Grow the entire interface with the remaining logical width.
+    private double pageScale = 1;
+    private void FitPage(double width)
+    {
+        double scale = Math.Clamp(Math.Round(width / 1080, 2), 1, 2.6);
+        PageBody.MaxWidth = Math.Clamp(width / scale - 180, 700, 1240);
+        if (scale == pageScale) return;
+        pageScale = scale;
+        CanvasScale.LayoutTransform = new ScaleTransform(scale, scale);
     }
 
     /// <summary>If growing would push the bottom off the screen, the window moves up just enough.</summary>
@@ -332,6 +348,13 @@ public partial class MainWindow : Window
         menu.ShowAt(anchor);
     }
     private void DownloadClick(object? sender, RoutedEventArgs e) { vm.Download(); Scroller.Offset = default; }
+    private void PreviousClick(object? sender, RoutedEventArgs e) => TurnPage(-1);
+    private void NextClick(object? sender, RoutedEventArgs e) => TurnPage(1);
+    private void TurnPage(int delta)
+    {
+        vm.ChangePage(delta);
+        Dispatcher.UIThread.Post(() => PageNavigation.BringIntoView(), DispatcherPriority.Loaded);
+    }
     private void OlderClick(object? sender, RoutedEventArgs e) => vm.ShowOlder();
     private void FirstClick(object? sender, RoutedEventArgs e) { if ((sender as Control)?.DataContext is DownloadItem item) vm.First(item); }
     private void SecondClick(object? sender, RoutedEventArgs e) { if ((sender as Control)?.DataContext is DownloadItem item) vm.Second(item); }
@@ -373,19 +396,48 @@ public partial class MainWindow : Window
     private DownloadItem? held;
     private Point pressedAt;
     private bool dragging;
+    private Border? dropRow;
+    private Point dragPoint;
+    private readonly DispatcherTimer scrollDrag = new() { Interval = TimeSpan.FromMilliseconds(35) };
+
+    private void TargetAtPointer()
+    {
+        Border? target = null;
+        for (Visual? v = this.InputHitTest(dragPoint) as Visual; v != null; v = v.GetVisualParent())
+            if (v is Border { DataContext: DownloadItem onto } b && b.Classes.Contains("item"))
+            {
+                if (onto != held && vm.CanMove(onto)) target = b;
+                break;
+            }
+        if (dropRow == target) return;
+        dropRow?.Classes.Remove("target");
+        dropRow = target;
+        dropRow?.Classes.Add("target");
+    }
+
+    private void ScrollDrag(object? sender, EventArgs e)
+    {
+        if (!dragging) return;
+        double edge = 48 * pageScale;
+        double delta = dragPoint.Y < edge * 2 ? -15 : dragPoint.Y > ClientSize.Height - edge ? 15 : 0;
+        if (delta == 0) return;
+        Scroller.Offset = new Vector(0, Math.Max(0, Scroller.Offset.Y + delta));
+        TargetAtPointer();
+    }
 
     private void RowPressed(object? sender, PointerPressedEventArgs e)
     {
         if (sender is not Control row || row.DataContext is not DownloadItem item || !e.GetCurrentPoint(row).Properties.IsLeftButtonPressed) return;
-        if (item.State is not (ItemState.Done or ItemState.Queued)) return;
+        if (item.State != ItemState.Done && !vm.CanMove(item)) return;
         pressed = e; held = item; pressedAt = e.GetPosition(this); dragging = false;
     }
 
     private async void RowMoved(object? sender, PointerEventArgs e)
     {
-        if (pressed is not { } start || held is not { } item || sender is not Control row) return;
+        if (pressed is not { } start || held is not { } item || sender is not Control row || row.DataContext != item) return;
         var at = e.GetPosition(this);
         if (!dragging && Math.Abs(at.X - pressedAt.X) + Math.Abs(at.Y - pressedAt.Y) < 8) return;
+        if (dragging && !vm.CanMove(item)) { EndRowDrag(row); e.Pointer.Capture(null); return; }
         if (item.State == ItemState.Done)
         {
             // Out of the app: the file itself, to the desktop, a folder, a chat. Copied, never moved away from where it is.
@@ -400,20 +452,29 @@ public partial class MainWindow : Window
             catch (Exception) { }   // a drag that cannot be made is simply not made
             return;
         }
-        if (item.State != ItemState.Queued) { pressed = null; held = null; return; }
-        // Along the line: the waiting row under the pointer gives up its place.
-        if (!dragging) { dragging = true; e.Pointer.Capture(row); row.Classes.Add("lifted"); }
-        if (this.InputHitTest(at) is Visual over && over.FindAncestorOfType<Border>(includeSelf: true) is { } hit)
-            for (Visual? v = hit; v is not null; v = v.GetVisualParent())
-                if (v is Border { DataContext: DownloadItem onto } b && b.Classes.Contains("item")) { if (onto != item && onto.State == ItemState.Queued) vm.MoveQueued(item, onto); break; }
+        if (!vm.CanMove(item) || !e.GetCurrentPoint(row).Properties.IsLeftButtonPressed) { EndRowDrag(row); return; }
+        if (!dragging) { dragging = true; e.Pointer.Capture(row); row.Classes.Add("lifted"); scrollDrag.Start(); }
+        dragPoint = at;
+        TargetAtPointer();
     }
 
-    private void RowReleased(object? sender, PointerReleasedEventArgs e) => EndRowDrag(sender);
+    private void RowReleased(object? sender, PointerReleasedEventArgs e)
+    {
+        if (!dragging) { EndRowDrag(sender); return; }
+        dragPoint = e.GetPosition(this);
+        TargetAtPointer();
+        var source = held;
+        var target = dropRow?.DataContext as DownloadItem;
+        EndRowDrag(sender);
+        e.Pointer.Capture(null);
+        if (source != null && target != null) vm.MoveQueued(source, target);
+    }
     private void RowLost(object? sender, PointerCaptureLostEventArgs e) => EndRowDrag(sender);
     private void EndRowDrag(object? sender)
     {
         if (sender is Control row) row.Classes.Remove("lifted");
-        if (dragging) vm.SaveSoon();
+        scrollDrag.Stop();
+        dropRow?.Classes.Remove("target"); dropRow = null;
         pressed = null; held = null; dragging = false;
     }
     private void OpenSaveDirClick(object? sender, RoutedEventArgs e) => vm.OpenSaveDir();

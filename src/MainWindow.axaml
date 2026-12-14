@@ -5,6 +5,11 @@
         Background="{StaticResource Bg}" Foreground="{StaticResource Text}" FontFamily="{StaticResource Ui}" FontSize="15"
         ExtendClientAreaToDecorationsHint="True" WindowDecorations="BorderOnly" ExtendClientAreaTitleBarHeightHint="44"
         UseLayoutRounding="True">
+  <Window.Styles>
+    <Style Selector="Border.item"><Setter Property="Background" Value="Transparent" /></Style>
+    <Style Selector="Border.item.lifted"><Setter Property="Opacity" Value="0.55" /></Style>
+    <Style Selector="Border.item.target"><Setter Property="Background" Value="{StaticResource LoudSoft}" /></Style>
+  </Window.Styles>
   <Window.Resources>
     <DataTemplate x:Key="SettingsRows" x:DataType="l:MainViewModel">
       <StackPanel>
@@ -151,7 +156,8 @@
       </StackPanel>
     </DataTemplate>
   </Window.Resources>
-  <Grid RowDefinitions="44,*">
+  <LayoutTransformControl Name="CanvasScale">
+  <Grid RowDefinitions="44,*" Background="{StaticResource Bg}">
     <!-- The title strip drags the window. -->
     <Border Background="Transparent" WindowDecorationProperties.ElementRole="TitleBar" />
     <StackPanel ZIndex="1" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Top">
@@ -165,7 +171,7 @@
     </StackPanel>
 
     <ScrollViewer Grid.Row="1" Name="Scroller" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-      <StackPanel MaxWidth="700" Margin="24,0,24,44">
+      <StackPanel Name="PageBody" MaxWidth="700" Margin="24,0,24,44">
         <l:Wordmark Share="{Binding Share}" AutomationProperties.Name="The Grabber">
           <l:Wordmark.IsSmall>
             <MultiBinding Converter="{x:Static BoolConverters.Or}">
@@ -594,10 +600,17 @@
           </Border>
           </Grid>
         </l:Reveal>
+        <TextBlock Text="{Binding TransferText}" Foreground="{StaticResource Loud}" FontSize="16" FontWeight="Bold" HorizontalAlignment="Center"
+                   IsVisible="{Binding TransferText, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" Margin="0,0,0,8" />
         <TextBlock Classes="muted" IsVisible="{Binding QueueSummary, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" Text="{Binding QueueSummary}" HorizontalAlignment="Center" Margin="0,0,0,12" />
+        <StackPanel Name="PageNavigation" Orientation="Horizontal" Spacing="16" HorizontalAlignment="Center" IsVisible="{Binding HasPages}" Margin="0,0,0,8">
+          <Button Classes="link main" Content="Previous" Click="PreviousClick" IsEnabled="{Binding PreviousPage}" />
+          <TextBlock Text="{Binding PageText}" VerticalAlignment="Center" />
+          <Button Classes="link main" Content="Next" Click="NextClick" IsEnabled="{Binding NextPage}" />
+        </StackPanel>
         <Border Classes="card">
           <StackPanel>
-            <ItemsControl ItemsSource="{Binding Items}" Margin="0,-1,0,0">
+            <ItemsControl ItemsSource="{Binding PageRows}" Margin="0,-1,0,0">
               <ItemsControl.ItemTemplate>
                 <DataTemplate x:DataType="l:DownloadItem">
                   <l:Reveal Veil="{StaticResource Card}">
@@ -608,12 +621,18 @@
                       </MultiBinding>
                     </l:Reveal.IsOpen>
                     <!-- Right-click for the rest; a finished row can be dragged out as its file, a waiting one up or down the line. -->
-                    <Border Classes="item" BorderBrush="{StaticResource Line}" BorderThickness="0,1,0,0" Padding="16,12" Background="Transparent"
+                    <Border Classes="item" BorderBrush="{StaticResource Line}" BorderThickness="0,1,0,0" Padding="16,12"
                             ContextRequested="RowMenu" PointerPressed="RowPressed" PointerMoved="RowMoved" PointerReleased="RowReleased" PointerCaptureLost="RowLost">
                       <Grid ColumnDefinitions="Auto,*,Auto">
-                        <Border Width="84" Height="47" CornerRadius="6" ClipToBounds="True" Background="{StaticResource NoPicture}">
-                          <Image Source="{Binding Thumb}" Stretch="UniformToFill" />
-                        </Border>
+                        <Panel Width="84" Height="47">
+                          <Border CornerRadius="6" ClipToBounds="True" Background="{StaticResource NoPicture}">
+                            <Image Source="{Binding Thumb}" Stretch="UniformToFill" />
+                          </Border>
+                          <Border Background="#DC15171C" IsVisible="{Binding Reorderable}" CornerRadius="5" Width="24" Height="35" HorizontalAlignment="Left" Cursor="SizeAll"
+                                  ToolTip.Tip="Drag to reorder. The lowest waiting row starts next.">
+                            <Path Data="M2,3 h1 M8,3 h1 M2,9 h1 M8,9 h1 M2,15 h1 M8,15 h1" Stroke="{StaticResource Text}" StrokeThickness="2.5" StrokeLineCap="Round" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                          </Border>
+                        </Panel>
                         <StackPanel Grid.Column="1" Margin="14,0,10,0" VerticalAlignment="Center">
                           <TextBlock Text="{Binding Title}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
                           <Grid ColumnDefinitions="Auto,*" Margin="0,2,0,0">
@@ -656,6 +675,11 @@
             </ItemsControl>
           </StackPanel>
         </Border>
+        <StackPanel Orientation="Horizontal" Spacing="16" HorizontalAlignment="Center" IsVisible="{Binding HasPages}" Margin="0,8,0,0">
+          <Button Classes="link main" Content="Previous" Click="PreviousClick" IsEnabled="{Binding PreviousPage}" />
+          <TextBlock Text="{Binding PageText}" VerticalAlignment="Center" />
+          <Button Classes="link main" Content="Next" Click="NextClick" IsEnabled="{Binding NextPage}" />
+        </StackPanel>
         <Button Classes="link" Content="{Binding OlderText}" Click="OlderClick" IsVisible="{Binding HasOlder}" HorizontalAlignment="Center" Margin="0,10,0,0" />
         </StackPanel>
         </l:Reveal>
@@ -689,4 +713,5 @@
          the app comes up out of the dark instead of popping in (see MainWindow.Boot). -->
     <Border Name="Veil" ZIndex="2" Grid.RowSpan="2" Classes="veil" Background="{StaticResource Bg}" IsHitTestVisible="False" />
   </Grid>
+  </LayoutTransformControl>
 </Window>

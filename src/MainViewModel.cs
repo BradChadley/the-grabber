@@ -130,7 +130,23 @@ public sealed class MainViewModel : Observable
 
     public static string[] Links(string text) => text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)
         .Where(w => (w.StartsWith("https://", StringComparison.OrdinalIgnoreCase) || w.StartsWith("http://", StringComparison.OrdinalIgnoreCase)) && Uri.TryCreate(w, UriKind.Absolute, out _))
-        .Distinct().ToArray();
+        .DistinctBy(VideoIdentity).ToArray();
+
+    // Recognize alternate video URLs without dropping meaningful query parameters on unknown sites.
+    public static string VideoIdentity(string link)
+    {
+        if (!Uri.TryCreate(link, UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https")) return link;
+        if (Glance.For(link) is { List: false, Key.Length: > 0 } video
+            && !uri.Query.TrimStart('?').Split('&').Any(s => s.StartsWith("list=", StringComparison.Ordinal))) return video.Key;
+        string host = uri.Host.ToLowerInvariant();
+        var parts = uri.AbsolutePath.Trim('/').Split('/');
+        if (host is "twitter.com" or "www.twitter.com" or "mobile.twitter.com" or "x.com" or "www.x.com"
+            && parts.Length == 3 && parts[1] == "status" && parts[2].Length > 0 && parts[2].All(char.IsAsciiDigit))
+            return "Twitter-" + parts[2];
+        if (host is "instagram.com" or "www.instagram.com" && parts.Length == 2 && parts[0] is "p" or "reel" && parts[1].Length > 0)
+            return "Instagram-" + parts[1];
+        return link;
+    }
 
     private static string Short(string link)
     {
@@ -802,6 +818,37 @@ public sealed class MainViewModel : Observable
 
     // ---- downloads ----------------------------------------------------------------------------------------------
 
+    // Keep every transfer in the scheduler. Only construct row controls for one page at a time.
+    private const int PageSize = 40;
+    private int page, pages = 1;
+    private IReadOnlyList<DownloadItem>? pageRows;
+    public IReadOnlyList<DownloadItem> PageRows => pageRows ?? Items;
+    public bool HasPages => pages > 1;
+    public bool PreviousPage => page > 0;
+    public bool NextPage => page + 1 < pages;
+    public string PageText => $"Page {page + 1} of {pages}";
+
+    public void ChangePage(int delta)
+    {
+        page = Math.Clamp(page + delta, 0, pages - 1);
+        RefreshPage();
+    }
+
+    private void RefreshPage()
+    {
+        if (Items.Count <= PageSize && pageRows is null) return;
+        int count = Matches.Count();
+        pages = Math.Max(1, (count + PageSize - 1) / PageSize);
+        page = Math.Min(page, pages - 1);
+        var rows = Items.Count <= PageSize ? null : Matches.Skip(page * PageSize).Take(PageSize).ToArray();
+        if (rows is null || pageRows is null || !pageRows.SequenceEqual(rows))
+        {
+            pageRows = rows;
+            Raise(nameof(PageRows));
+        }
+        Raise(nameof(HasPages)); Raise(nameof(PreviousPage)); Raise(nameof(NextPage)); Raise(nameof(PageText));
+    }
+
     public bool HasItems => Items.Count > 0;
     public bool HasOlder => older.Count > 0;
     public string OlderText => older.Count > 0 ? $"Show {older.Count} older" : "";
@@ -818,6 +865,7 @@ public sealed class MainViewModel : Observable
     private bool Filtering => status != 0 || !string.IsNullOrWhiteSpace(query);
     private void FilterChanged()
     {
+        page = 0;
         if (Filtering && older.Count > 0) ShowOlder();
         foreach (var item in Items) item.Hit = Fits(item);
         Raise(nameof(ShowSearch)); QueueChanged();
@@ -849,10 +897,33 @@ public sealed class MainViewModel : Observable
         }
     }
 
+    private string transferText = "";
+    public string TransferText { get => transferText; private set => Set(ref transferText, value); }
+
+    // All live rows count, including ones hidden by a search. Paused work has no completion time.
+    public void UpdateTransfer()
+    {
+        double rate = 0, left = 0, longest = 0;
+        bool known = true;
+        foreach (var row in Items)
+        {
+            if (row.Gone || !CanPause(row)) continue;
+            var t = row.Transfer();
+            rate += t.Rate;
+            if (t.Remaining is not long bytes) { known = false; continue; }
+            left += bytes;
+            if (row.State == ItemState.Running && t.Rate > 0) longest = Math.Max(longest, bytes / t.Rate);
+            else if (row.State != ItemState.Queued) known = false;
+        }
+        TransferText = rate < 1 ? "" : $"Whole queue  ·  {Words.Size((long)rate)}/s" +
+            (known && left > 0 ? $"  ·  about {Words.Left(Math.Max(longest, left / rate))}" : "  ·  time unknown");
+    }
+
     private void QueueChanged()
     {
         if (status != 0) foreach (var item in Items) item.Hit = Fits(item);
         Raise(nameof(HasEnded)); Raise(nameof(HasManyFailed)); Raise(nameof(FoundText));
+        RefreshPage(); UpdateTransfer();
         Raise(nameof(CompletedCount)); Raise(nameof(GrabbingCount)); Raise(nameof(HasCompleted));
         Raise(nameof(IsGrabbing)); Raise(nameof(BothCounts)); Raise(nameof(PlainHeading));
         Raise(nameof(CanPauseAll)); Raise(nameof(CanResumeAll)); Raise(nameof(QueueSummary));
@@ -951,6 +1022,7 @@ public sealed class MainViewModel : Observable
             Add(item);
             if (read.Batch is null && Thumb is { } picture) { thumbGiven = true; Thumbs.Keep(picture, item.Id); if (batch != batches[0]) item.Thumb = null; }
         }
+        ListChanged();
         usedLink = read.Batch is null ? read.Url : null;
         // A followed list takes its new videos the way it was taken this time.
         if (read.ListId is { } followed && saved.Follows.FirstOrDefault(f => f.ListId == followed) is { } follow) Fill(follow, read, choice);
@@ -994,8 +1066,10 @@ public sealed class MainViewModel : Observable
     private void Add(DownloadItem item)
     {
         item.Hit = Fits(item);
+        page = 0;
         Items.Insert(0, item);
-        ListChanged();
+        // Detach the full collection at the first page boundary, then update once per batch.
+        if (Items.Count == PageSize + 1) RefreshPage();
         // Open the row once it is on screen, so it grows into place instead of popping in.
         Dispatcher.UIThread.Post(() => item.Shown = true, DispatcherPriority.Background);
     }
@@ -1047,13 +1121,23 @@ public sealed class MainViewModel : Observable
         Pump(); SaveSoon();
     }
 
+    public bool CanMove(DownloadItem item) => item.Reorderable && !item.Gone && item.Hit && item.WaitNote is null && !working.Contains(item);
+
     /// <summary>A waiting row dragged onto another waiting row takes its place in line.</summary>
     public void MoveQueued(DownloadItem item, DownloadItem onto)
     {
-        if (item == onto || item.Gone || onto.Gone || item.State != ItemState.Queued || onto.State != ItemState.Queued) return;
+        if (item == onto || !CanMove(item) || !CanMove(onto)) return;
         int from = Items.IndexOf(item), to = Items.IndexOf(onto);
         if (from < 0 || to < 0) return;
-        Items.Move(from, to);
+        // Rotate only visible reorderable slots. Hidden rows keep their priority.
+        int step = Math.Sign(to - from), slot = from;
+        for (int i = from + step; i != to + step; i += step)
+        {
+            if (!CanMove(Items[i])) continue;
+            Items.Move(slot, i);
+            if (Math.Abs(i - slot) > 1) Items.Move(i - step, slot);
+            slot = i;
+        }
         Number(); SaveSoon();
     }
 
@@ -1152,7 +1236,7 @@ public sealed class MainViewModel : Observable
                 if (item.IsList && item.Req is { IsPart: false, Followed: false })
                 {
                     item.Req.Playlist = true;
-                    if (item.NeedsTitle && item.ListName is { Length: > 0 } called) { item.Title = called; item.NeedsTitle = false; item.Hit = Fits(item); }
+                    if (item.NeedsTitle && item.ListName is { Length: > 0 } called) { item.Title = called; item.NeedsTitle = false; item.Hit = Fits(item); QueueChanged(); }
                 }
                 if (code != 0) item.Req.Again = again = true;
                 error ??= said;   // the first reason is the useful one
@@ -1462,7 +1546,7 @@ public sealed class MainViewModel : Observable
 
     private void Tick()
     {
-        Report();
+        Report(); UpdateTransfer();
         foreach (var item in working)
         {
             if (item.State == ItemState.Finishing && (item.Resumed || item.Cutting)) item.State = ItemState.Running;
@@ -1829,7 +1913,7 @@ public sealed class MainViewModel : Observable
         {
             foreach (string name in (string[])["First night", "The stove", "Wiring by lamplight"])
             {
-                var row = new DownloadItem { Title = name, Label = "1080p", Shown = true };
+                var row = new DownloadItem { Title = name, Label = "1080p", Shown = true, Req = new Request { ExpectBytes = 128L << 20 } };
                 row.State = ItemState.Queued; Items.Insert(1, row);
             }
             ListChanged(); Number();
@@ -2672,9 +2756,31 @@ public sealed class MainViewModel : Observable
     /// <summary>Looks through the list (those not shown yet too) for the same video finished before.</summary>
     private void LookForSeen(VideoInfo read, bool early = false)
     {
-        HasSeen = false; seenFile = "";
-        if (read.Batch is not null || read.IsPlaylist) return;
-        bool Same(Request r) => read.VideoKey is { } key && r.VideoKey == key || string.Equals(r.Url, read.Url, StringComparison.Ordinal) && !r.Playlist;
+        HasSeen = SeenThere = false; seenFile = "";
+        if (read.IsPlaylist) return;
+        if (read.Batch is { } links)
+        {
+            var known = Items.Where(i => !i.Gone && i.State != ItemState.Failed).Select(i => i.Req)
+                .Concat(older.Where(o => (ItemState)o.State != ItemState.Failed).Select(o => o.Req))
+                .Where(r => !r.Playlist).Select(r => VideoIdentity(r.Url)).ToHashSet();
+            int matches = links.Count(url => known.Contains(VideoIdentity(url)));
+            if (matches > 0) { SeenText = matches == 1 ? "One link is already in your downloads" : $"{matches} links are already in your downloads"; HasSeen = true; }
+            return;
+        }
+        var identity = VideoIdentity(read.Url);
+        bool Same(Request r) => !r.Playlist && (read.VideoKey is { Length: > 0 } key && r.VideoKey == key || VideoIdentity(r.Url) == identity);
+        var pending = Items.FirstOrDefault(i => !i.Gone && !EndedState(i.State) && Same(i.Req));
+        if (pending is not null || older.Any(o => !EndedState((ItemState)o.State) && Same(o.Req)))
+        {
+            SeenText = pending?.State switch
+            {
+                ItemState.Running or ItemState.Finishing => "Already downloading this video",
+                ItemState.Queued => "This video is already waiting in the queue",
+                _ => "This video is paused in your downloads"
+            };
+            HasSeen = true;
+            return;
+        }
         var row = Items.FirstOrDefault(i => !i.Gone && i.State == ItemState.Done && Same(i.Req));
         (DateTime When, string Label, long Bytes, string? File)? found = row is not null ? (row.When, row.Label, row.Bytes, row.File)
             : older.FirstOrDefault(o => (ItemState)o.State == ItemState.Done && Same(o.Req)) is { } old ? (DateTimeOffset.FromUnixTimeSeconds(old.When).LocalDateTime, old.Label, old.Bytes, old.File) : null;
@@ -2856,6 +2962,7 @@ public sealed class MainViewModel : Observable
                     item.State = ItemState.Queued;
                     Add(item); rows.Add(item);
                 }
+                ListChanged();
                 // Counted with the rows, in one write. They are not marked as seen: a video is done with when it has landed.
                 foreach (string id in fresh) f.Tries[id] = f.Tries.GetValueOrDefault(id) + 1;
                 SaveNow();
