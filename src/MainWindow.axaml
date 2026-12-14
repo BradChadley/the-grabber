@@ -166,7 +166,15 @@
 
     <ScrollViewer Grid.Row="1" Name="Scroller" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
       <StackPanel MaxWidth="700" Margin="24,0,24,44">
-        <l:Wordmark IsSmall="{Binding HasLink}" Share="{Binding Share}" AutomationProperties.Name="The Grabber" />
+        <l:Wordmark Share="{Binding Share}" AutomationProperties.Name="The Grabber">
+          <l:Wordmark.IsSmall>
+            <MultiBinding Converter="{x:Static BoolConverters.Or}">
+              <Binding Path="HasLink" />
+              <Binding Path="HasItems" />
+            </MultiBinding>
+          </l:Wordmark.IsSmall>
+        </l:Wordmark>
+        <TextBlock IsVisible="{Binding !SavedOk}" Text="Couldn’t save your list and settings. Check free space and folder permissions." Foreground="{StaticResource Loud}" TextWrapping="Wrap" Margin="0,0,0,12" />
 
         <Border Name="LinkCard" Classes="card linkbox" CornerRadius="12" Padding="18,0,6,0">
           <Grid ColumnDefinitions="*,Auto">
@@ -541,32 +549,52 @@
         <!-- Downloads: nowhere to be seen until there is one; then the heading and the list ease in together. -->
         <l:Reveal IsOpen="{Binding HasItems}">
         <StackPanel>
-        <Panel Margin="0,36,0,14">
-          <!-- The list's name: how many are in it in coral, then GRABBED, heavy and quiet white in the wordmark's typeface. -->
-          <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="12" AutomationProperties.Name="Grabbed">
-            <TextBlock Text="{Binding GrabbedCount}" FontFamily="Segoe UI" FontWeight="Black" FontSize="30" Foreground="{StaticResource Loud}" VerticalAlignment="Center" />
-            <!-- The last letter's spacing is given back, so the pair sits truly centered. -->
-            <TextBlock Text="GRABBED" FontFamily="Segoe UI" FontWeight="Black" FontSize="30" LetterSpacing="4" Margin="0,0,-4,0" Foreground="{StaticResource Text}" VerticalAlignment="Center" />
+        <Viewbox Stretch="Uniform" StretchDirection="DownOnly" HorizontalAlignment="Center" Margin="0,30,0,6">
+          <StackPanel Orientation="Horizontal" Spacing="10">
+            <StackPanel.Styles>
+              <Style Selector="TextBlock">
+                <Setter Property="FontFamily" Value="Segoe UI" />
+                <Setter Property="FontWeight" Value="Black" />
+                <Setter Property="FontSize" Value="27" />
+                <Setter Property="LetterSpacing" Value="2" />
+              </Style>
+            </StackPanel.Styles>
+            <TextBlock Text="DOWNLOADS" IsVisible="{Binding PlainHeading}" />
+            <TextBlock Text="{Binding CompletedCount}" IsVisible="{Binding HasCompleted}" Foreground="{StaticResource Loud}" />
+            <TextBlock Text="GRABBED" IsVisible="{Binding HasCompleted}" />
+            <TextBlock Text="·" IsVisible="{Binding BothCounts}" Foreground="{StaticResource Muted}" />
+            <TextBlock Text="{Binding GrabbingCount}" IsVisible="{Binding IsGrabbing}" Foreground="{StaticResource Loud}" />
+            <TextBlock Text="GRABBING" IsVisible="{Binding IsGrabbing}" />
           </StackPanel>
-          <!-- When more than one did not work, they can all go again at once. -->
-          <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center" Spacing="4" Margin="0,0,-4,0">
+        </Viewbox>
+        <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Spacing="12" Margin="0,0,0,8">
+          <Button Classes="link" Content="Pause all" Click="PauseAllClick" IsVisible="{Binding CanPauseAll}" ToolTip.Tip="Pause all matching downloads" />
+          <Button Classes="link" Content="Resume all" Click="ResumeAllClick" IsVisible="{Binding CanResumeAll}" ToolTip.Tip="Resume all matching paused downloads" />
             <Button Classes="link main" Content="Try all again" Click="TryAllClick" IsVisible="{Binding HasManyFailed}" />
             <!-- Clear all: a sweep of lines with a cross. Takes the finished and failed rows off the list (the files stay); Ctrl+Z brings them back. -->
-            <Button Classes="icon" Click="ClearAllClick" IsVisible="{Binding HasEnded}" ToolTip.Tip="Clear finished downloads from the list (your files stay, and Ctrl+Z brings them back)" AutomationProperties.Name="Clear finished from the list">
+            <Button Classes="icon" Click="ClearAllClick" IsVisible="{Binding HasEnded}" ToolTip.Tip="Clear matching completed and failed downloads. Files stay on disk. Ctrl+Z restores the rows." AutomationProperties.Name="Clear matching completed and failed downloads">
               <Path Data="M1.2,3.5 L12.8,3.5 M1.2,7 L7.2,7 M1.2,10.5 L5.6,10.5 M9.2,7.6 L12.8,11.2 M12.8,7.6 L9.2,11.2" StrokeThickness="1.5" StrokeLineCap="Round" />
             </Button>
-          </StackPanel>
-        </Panel>
-        <!-- Searching the list: once it is long. Every word typed has to be in the title. -->
+        </StackPanel>
         <l:Reveal IsOpen="{Binding ShowSearch}">
-          <Border Classes="card find" CornerRadius="10" Width="360" Padding="14,0" Margin="0,0,0,12" HorizontalAlignment="Center">
+          <Grid ColumnDefinitions="*,Auto" Width="484" HorizontalAlignment="Center" Margin="0,0,0,12">
+          <ComboBox Background="{StaticResource Card}" BorderBrush="{StaticResource LineHot}" Grid.Column="1" Margin="10,0,0,0" Width="134" VerticalAlignment="Stretch" VerticalContentAlignment="Center" CornerRadius="10" SelectedIndex="{Binding Status, Mode=TwoWay}" AutomationProperties.Name="Filter downloads">
+            <ComboBoxItem>All statuses</ComboBoxItem>
+            <ComboBoxItem>Active</ComboBoxItem>
+            <ComboBoxItem>Paused</ComboBoxItem>
+            <ComboBoxItem>Completed</ComboBoxItem>
+            <ComboBoxItem>Failed</ComboBoxItem>
+          </ComboBox>
+          <Border Classes="card find" CornerRadius="10" Padding="14,0">
             <Grid ColumnDefinitions="Auto,*,Auto">
               <Path Data="M7,2.4 A4.6,4.6 0 1 1 7,11.6 A4.6,4.6 0 1 1 7,2.4 Z M10.4,10.4 L14,14" Stroke="{StaticResource Dim}" StrokeThickness="1.4" StrokeLineCap="Round" Width="16" Height="16" VerticalAlignment="Center" />
               <TextBox Name="SearchBox" Grid.Column="1" Text="{Binding Query}" PlaceholderText="Search the list" FontSize="14" BorderThickness="0" Padding="10,10" MinHeight="0" VerticalContentAlignment="Center" AcceptsReturn="False" />
               <TextBlock Grid.Column="2" Classes="muted" Text="{Binding FoundText}" FontSize="13" VerticalAlignment="Center" />
             </Grid>
           </Border>
+          </Grid>
         </l:Reveal>
+        <TextBlock Classes="muted" IsVisible="{Binding QueueSummary, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" Text="{Binding QueueSummary}" HorizontalAlignment="Center" Margin="0,0,0,12" />
         <Border Classes="card">
           <StackPanel>
             <ItemsControl ItemsSource="{Binding Items}" Margin="0,-1,0,0">

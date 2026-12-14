@@ -25,6 +25,20 @@ internal static class Program
         // A check of the hand-over: this start only passes its link to the check that started it.
         if (Demo.Checking && Environment.GetEnvironmentVariable("GRAB_SENDTEST") is { Length: > 0 }) return sent is not null && Browser.Send(sent) ? 0 : 3;
         if (!mine && real) { if (sent is not null) Browser.Send(sent); Native.ShowExisting("The Grabber"); return 0; }
+        while (true)
+        {
+            try
+            {
+                InitialState = Store.Load(message => Native.MessageBoxW(0, message, "The Grabber", 0x134) == 6);
+                break;
+            }
+            catch (OperationCanceledException) { return 0; }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                string message = $"Couldn’t read the list and settings in {Engine.DataDir}. Check that the folder is available and try again.\n\n{e.Message}";
+                if (Native.MessageBoxW(0, message, "The Grabber", 0x35) != 4) return 1;
+            }
+        }
         Sent = sent;
         Reveal.Still = !Native.AnimationsOn();
         // Drawn on the processor unless asked otherwise: for a window this small it is as smooth, opens sooner,
@@ -38,6 +52,7 @@ internal static class Program
 
     /// <summary>The link this start was given by the browser, for the window to put in its box.</summary>
     public static string? Sent;
+    internal static Saved? InitialState;
 
     /// <summary>With GRAB_TIMING set to a file, notes how long after the process began each stage was reached.</summary>
     public static void Mark(string stage)
@@ -65,6 +80,9 @@ public sealed class App : Application
 
 internal static partial class Native
 {
+    [LibraryImport("user32.dll", StringMarshalling = StringMarshalling.Utf16)]
+    internal static partial int MessageBoxW(nint owner, string message, string caption, uint flags);
+
     [LibraryImport("user32.dll", EntryPoint = "FindWindowW", StringMarshalling = StringMarshalling.Utf16)]
     private static partial nint FindWindow(string? className, string title);
     [LibraryImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)] private static partial bool SetForegroundWindow(nint window);

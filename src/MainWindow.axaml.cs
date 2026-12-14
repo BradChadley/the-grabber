@@ -13,10 +13,11 @@ namespace Grabber;
 
 public partial class MainWindow : Window
 {
-    private readonly MainViewModel vm = new();
+    private readonly MainViewModel vm = new(Program.InitialState);
 
     public MainWindow()
     {
+        Program.InitialState = null;
         InitializeComponent();
         DataContext = vm;
         // A check or a picture of the app opens behind whatever the person at the PC is doing, and takes no typing from them.
@@ -301,6 +302,8 @@ public partial class MainWindow : Window
     private void ShowSignInClick(object? sender, RoutedEventArgs e) => vm.ShowSignIn();
     private void CancelSignInClick(object? sender, RoutedEventArgs e) => vm.CancelSignIn();
     private async void ForgetSiteClick(object? sender, RoutedEventArgs e) { if ((sender as Control)?.DataContext is SignedInRow row) { if (sender is Button b) b.IsEnabled = false; await vm.ForgetSite(row.Of); } }
+    private void PauseAllClick(object? sender, RoutedEventArgs e) => vm.PauseAll();
+    private void ResumeAllClick(object? sender, RoutedEventArgs e) => vm.ResumeAll();
     private void TryAllClick(object? sender, RoutedEventArgs e) => vm.TryAllAgain();
     private void ClearAllClick(object? sender, RoutedEventArgs e) => vm.ClearEnded();
     private void FolderClick(object? sender, RoutedEventArgs e) { if ((sender as Control)?.DataContext is DownloadItem item) vm.ShowInFolder(item); }

@@ -81,7 +81,9 @@ internal static class Updates
                     if (Path.GetFileNameWithoutExtension(file) is { Length: 32 } stem && stem.All(Uri.IsHexDigit) && Path.GetExtension(file) is ".txt" or ".folder") { File.Delete(file); File.Delete(file + ".part"); }
                 if (!Directory.EnumerateFileSystemEntries(lists).Any()) Directory.Delete(lists);
             }
-            foreach (string own in (string[])["state.json", "state.json.part", "check.log", "grab-it.html"]) File.Delete(Path.Combine(Engine.HomeDir, own));
+            foreach (string own in (string[])["state.json", "state.json.bak", "state.json.part", "check.log", "grab-it.html"]) File.Delete(Path.Combine(Engine.HomeDir, own));
+            foreach (var path in Directory.EnumerateFiles(Engine.HomeDir, "state.json.damaged-*"))
+                if (Guid.TryParseExact(Path.GetFileName(path)["state.json.damaged-".Length..], "N", out _)) File.Delete(path);
             if (!Directory.EnumerateFileSystemEntries(Engine.HomeDir).Any()) Directory.Delete(Engine.HomeDir);
         }
         catch (Exception) { }   // an uninstall is never held up by a file that would not go

@@ -468,7 +468,7 @@ public sealed class Saved
     public List<SavedItem> Items { get; set; } = [];
 }
 
-[JsonSourceGenerationOptions(WriteIndented = false)]
+[JsonSourceGenerationOptions(WriteIndented = false, RespectNullableAnnotations = true)]
 [JsonSerializable(typeof(Saved))]
 [JsonSerializable(typeof(Follow))]
 [JsonSerializable(typeof(SignedIn))]
@@ -586,11 +586,43 @@ public static class Store
     /// <summary>Pictures of the app for checking it never read or write the real list.</summary>
     public static bool Off;
 
-    public static Saved Load()
+    private static readonly string Backup = FilePath + ".bak";
+
+    private static Saved Read(string path)
+    {
+        using var stream = File.OpenRead(path);
+        var data = JsonSerializer.Deserialize(stream, SavedJson.Default.Saved) ?? throw new JsonException();
+        // Nullable annotations cover properties, but not the elements of collections.
+        if (data.Items.Any(i => i is null || !Enum.IsDefined((ItemState)i.State)
+                || i.When < DateTimeOffset.MinValue.ToUnixTimeSeconds() || i.When > DateTimeOffset.MaxValue.ToUnixTimeSeconds())
+            || data.SignIns.Contains(null!) || data.Follows.Contains(null!) || data.Cleanup.Contains(null!)
+            || data.MyBrowsers.Contains(null!) || data.MyMaySee.Contains(null!) || data.MyOff.Contains(null!)
+            || data.MyProfiles.ContainsValue(null!) || data.NewOnly.Contains(null!))
+            throw new JsonException();
+        return data;
+    }
+
+    // Never turn an access failure into an empty session. Closing it would overwrite the real list.
+    public static Saved Load(Func<string, bool>? confirm = null)
     {
         if (Off) return new Saved();
-        try { using var s = System.IO.File.OpenRead(FilePath); return JsonSerializer.Deserialize(s, SavedJson.Default.Saved) ?? new Saved(); }
-        catch (Exception e) when (e is IOException or JsonException or UnauthorizedAccessException) { return new Saved(); }
+        bool damaged = false;
+        try { return Read(FilePath); }
+        catch (FileNotFoundException) { }
+        catch (DirectoryNotFoundException) { return new Saved(); }
+        catch (JsonException) { damaged = true; }
+
+        Saved? previous = null;
+        try { previous = Read(Backup); }
+        catch (FileNotFoundException) when (!damaged) { return new Saved(); }
+        catch (Exception e) when (e is FileNotFoundException or JsonException) { }
+        string action = previous is null ? "Start with an empty list and default settings?" :
+            "Restore the previous backup? Changes since that save may be missing.";
+        string reason = damaged ? "The list and settings are damaged. The original will be kept in " + Engine.DataDir + "." :
+            "The list and settings are missing.";
+        if (confirm?.Invoke(reason + "\n\n" + action) != true) throw new OperationCanceledException();
+        if (damaged) File.Move(FilePath, FilePath + ".damaged-" + Guid.NewGuid().ToString("N"));
+        return previous ?? new Saved();
     }
 
     /// <summary>Writes the list and settings. False when they could not be written (a full drive, a folder that refuses).</summary>
@@ -602,7 +634,8 @@ public static class Store
             Directory.CreateDirectory(Engine.DataDir);
             string part = FilePath + ".part";
             using (var s = System.IO.File.Create(part)) JsonSerializer.Serialize(s, saved, SavedJson.Default.Saved);
-            System.IO.File.Move(part, FilePath, true);
+            if (File.Exists(FilePath)) File.Replace(part, FilePath, Backup);
+            else File.Move(part, FilePath);
             return true;
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return false; }

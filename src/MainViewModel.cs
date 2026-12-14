@@ -30,9 +30,9 @@ public sealed class MainViewModel : Observable
     /// <summary>Downloads whose engine is alive, whether or not their row is still in the list.</summary>
     private readonly HashSet<DownloadItem> working = [];
 
-    public MainViewModel()
+    public MainViewModel(Saved? initial = null)
     {
-        saved = Store.Load();
+        saved = initial ?? Store.Load();
         owedAtStart = [.. saved.Cleanup];
         saveDir = saved.SaveDir is { Length: > 0 } dir && Directory.Exists(dir) ? dir : Environment.GetFolderPath(Environment.SpecialFolder.MyVideos);
         soundDir = saved.SoundDir is { Length: > 0 } sound && Directory.Exists(sound) ? sound : "";
@@ -805,9 +805,79 @@ public sealed class MainViewModel : Observable
     public bool HasItems => Items.Count > 0;
     public bool HasOlder => older.Count > 0;
     public string OlderText => older.Count > 0 ? $"Show {older.Count} older" : "";
-    private void ListChanged() { Raise(nameof(HasItems)); Raise(nameof(IsBare)); Raise(nameof(GrabbedCount)); Raise(nameof(HasEnded)); Raise(nameof(ShowSearch)); Raise(nameof(FoundText)); }
+    private void ListChanged() { Raise(nameof(HasItems)); Raise(nameof(IsBare)); Raise(nameof(GrabbedCount)); Raise(nameof(ShowSearch)); QueueChanged(); }
 
     // ---- searching the list --------------------------------------------------------------------------------------
+
+    private int status;
+    public int Status
+    {
+        get => status;
+        set { if (value >= 0 && Set(ref status, value)) FilterChanged(); }
+    }
+    private bool Filtering => status != 0 || !string.IsNullOrWhiteSpace(query);
+    private void FilterChanged()
+    {
+        if (Filtering && older.Count > 0) ShowOlder();
+        foreach (var item in Items) item.Hit = Fits(item);
+        Raise(nameof(ShowSearch)); QueueChanged();
+    }
+
+    private IEnumerable<DownloadItem> Matches => Items.Where(i => !i.Gone && i.Hit);
+    private static bool EndedState(ItemState state) => state is ItemState.Done or ItemState.Failed;
+    private static bool CanPause(DownloadItem i) => i.State is ItemState.Queued or ItemState.Running or ItemState.Finishing;
+    public bool CanPauseAll => Matches.Any(i => i.State == ItemState.Queued || (CanPause(i) && i.StopFor is null));
+    public bool CanResumeAll => Matches.Any(i => i.State == ItemState.Paused) || older.Any(o => !EndedState((ItemState)o.State));
+    public int CompletedCount => Matches.Count(i => i.State == ItemState.Done) + older.Count(i => (ItemState)i.State == ItemState.Done);
+    public int GrabbingCount => Matches.Count(i => i.State is ItemState.Running or ItemState.Finishing);
+    public bool HasCompleted => CompletedCount > 0;
+    public bool IsGrabbing => GrabbingCount > 0;
+    public bool BothCounts => HasCompleted && IsGrabbing;
+    public bool PlainHeading => !HasCompleted && !IsGrabbing;
+    public string QueueSummary
+    {
+        get
+        {
+            int waiting = Matches.Count(i => i.State == ItemState.Queued);
+            int paused = Matches.Count(i => i.State == ItemState.Paused) + older.Count(o => !EndedState((ItemState)o.State));
+            int failed = Matches.Count(i => i.State == ItemState.Failed) + older.Count(o => (ItemState)o.State == ItemState.Failed);
+            var parts = new List<string>();
+            if (waiting > 0) parts.Add($"{waiting} waiting");
+            if (paused > 0) parts.Add($"{paused} paused");
+            if (failed > 0) parts.Add($"{failed} failed");
+            return parts.Count == 0 && Filtering && PlainHeading ? "No matching downloads" : string.Join(" · ", parts);
+        }
+    }
+
+    private void QueueChanged()
+    {
+        if (status != 0) foreach (var item in Items) item.Hit = Fits(item);
+        Raise(nameof(HasEnded)); Raise(nameof(HasManyFailed)); Raise(nameof(FoundText));
+        Raise(nameof(CompletedCount)); Raise(nameof(GrabbingCount)); Raise(nameof(HasCompleted));
+        Raise(nameof(IsGrabbing)); Raise(nameof(BothCounts)); Raise(nameof(PlainHeading));
+        Raise(nameof(CanPauseAll)); Raise(nameof(CanResumeAll)); Raise(nameof(QueueSummary));
+    }
+
+    private void Pause(DownloadItem item)
+    {
+        item.StopFor = ItemState.Paused;
+        if (item.Proc is { } p) Engine.Kill(p);
+        else if (!working.Contains(item)) item.State = ItemState.Paused;
+    }
+
+    public void PauseAll()
+    {
+        foreach (var item in Matches.Where(CanPause).ToArray()) Pause(item);
+        Number(); SaveSoon();
+    }
+
+    public void ResumeAll()
+    {
+        if (older.Any(o => !EndedState((ItemState)o.State))) ShowOlder();
+        foreach (var item in Matches.Where(i => i.State == ItemState.Paused && !working.Contains(i)).ToArray())
+            item.State = ItemState.Queued;
+        Pump(); SaveSoon();
+    }
 
     private string query = "";
     /// <summary>What is typed in the list's search box: rows whose title has every word in it stay, the rest fold away.</summary>
@@ -817,22 +887,28 @@ public sealed class MainViewModel : Observable
         set
         {
             if (!Set(ref query, value ?? "")) return;
-            if (query.Length > 0 && older.Count > 0) ShowOlder();   // the older ones are searched too
-            foreach (var item in Items) item.Hit = Fits(item);
-            Raise(nameof(FoundText)); Raise(nameof(ShowSearch));
+            FilterChanged();
         }
     }
     private bool Fits(DownloadItem item)
     {
+        if (status switch
+        {
+            1 => !CanPause(item),
+            2 => item.State != ItemState.Paused,
+            3 => item.State != ItemState.Done,
+            4 => item.State != ItemState.Failed,
+            _ => false
+        }) return false;
         if (query.Length == 0) return true;
         foreach (string word in query.Split(' ', StringSplitOptions.RemoveEmptyEntries))
             if (!item.Title.Contains(word, StringComparison.OrdinalIgnoreCase) && !item.Label.Contains(word, StringComparison.OrdinalIgnoreCase)) return false;
         return true;
     }
     /// <summary>The search box comes once the list is long.</summary>
-    public bool ShowSearch => GrabbedCount > 8 || query.Length > 0;
-    public string FoundText => query.Length == 0 ? "" : $"{Items.Count(i => !i.Gone && i.Hit)} of {GrabbedCount}";
-    /// <summary>How many downloads the list holds (those not shown yet included), beside the GRABBED heading.</summary>
+    public bool ShowSearch => GrabbedCount > 3 || query.Length > 0 || status != 0;
+    public string FoundText => !Filtering ? "" : $"{Items.Count(i => !i.Gone && i.Hit)} of {GrabbedCount}";
+    /// <summary>How many downloads the list holds (those not shown yet included), for the search result total.</summary>
     public int GrabbedCount => Items.Count(i => !i.Gone) + older.Count;
 
     public void ShowOlder()
@@ -840,7 +916,7 @@ public sealed class MainViewModel : Observable
         foreach (var s in older) Items.Add(FromSaved(s));
         older.Clear(); Raise(nameof(HasOlder)); Raise(nameof(OlderText)); Raise(nameof(HasManyFailed)); Raise(nameof(GrabbedCount));
         foreach (var item in Items) item.Hit = Fits(item);
-        LoadThumbs();
+        QueueChanged(); LoadThumbs();
     }
 
     public void Download()
@@ -926,10 +1002,9 @@ public sealed class MainViewModel : Observable
 
     private void Pump()
     {
-        Raise(nameof(HasManyFailed)); Raise(nameof(HasEnded));
-        if (Demo.On || closing) return;   // pictures of the app never start the engine
+        if (Demo.On || closing) { QueueChanged(); return; }   // pictures of the app never start the engine
         // While the engine is being replaced nothing new starts: the swap needs every engine stopped.
-        if (updating) { if (working.Count > 0) clock.Start(); else clock.Stop(); return; }
+        if (updating) { QueueChanged(); if (working.Count > 0) clock.Start(); else clock.Stop(); return; }
         // Oldest waiting first.
         for (int i = Items.Count - 1; i >= 0 && working.Count < AtOnce; i--)
             if (Items[i] is { State: ItemState.Queued, Gone: false, WaitNote: null } next && !working.Contains(next)
@@ -942,6 +1017,7 @@ public sealed class MainViewModel : Observable
     /// <summary>The waiting rows learn their place in line: the lowest on the list goes first.</summary>
     private void Number()
     {
+        QueueChanged();
         int place = 0;
         for (int i = Items.Count - 1; i >= 0; i--)
             if (Items[i] is { State: ItemState.Queued, Gone: false, WaitNote: null } waiting && !working.Contains(waiting)) waiting.Line(++place);
@@ -1363,12 +1439,12 @@ public sealed class MainViewModel : Observable
 
     // ---- many failed -----------------------------------------------------------------------------------------------
 
-    public bool HasManyFailed => Items.Count(i => i.State == ItemState.Failed && !i.Gone) + older.Count(o => (ItemState)o.State == ItemState.Failed) > 1;
-    /// <summary>Every row that did not work goes back in the queue, oldest first, those not yet shown too.</summary>
+    public bool HasManyFailed => Matches.Count(i => i.State == ItemState.Failed) + older.Count(o => (ItemState)o.State == ItemState.Failed) > 1;
+    /// <summary>Every matching row that did not work goes back in the queue, oldest first, those not yet shown too.</summary>
     public void TryAllAgain()
     {
         if (older.Any(o => (ItemState)o.State == ItemState.Failed)) ShowOlder();
-        foreach (var item in Items.Where(i => i.State == ItemState.Failed && !i.Gone).ToArray()) { item.Error = null; item.Req.Retried = false; item.State = ItemState.Queued; }
+        foreach (var item in Matches.Where(i => i.State == ItemState.Failed).ToArray()) { item.Error = null; item.Req.Retried = false; item.State = ItemState.Queued; }
         Pump(); SaveSoon();
     }
 
@@ -1393,7 +1469,7 @@ public sealed class MainViewModel : Observable
             if (item.State != ItemState.Running) continue;
             item.Tick();
             // A row queued unread learns its real title as it runs: it may now fit the search, or no longer.
-            if (query.Length > 0 && Fits(item) != item.Hit) { item.Hit = !item.Hit; Raise(nameof(FoundText)); }
+            if (query.Length > 0 && Fits(item) != item.Hit) { item.Hit = !item.Hit; QueueChanged(); }
             // Between the picture and the sound the engine is briefly idle too. "Finishing" is said only when the
             // download is nearly whole, or the quiet has lasted (a second and a half) when there is no measure.
             item.Quiet = item.AllDownloaded && !item.IsList && !item.Req.Playlist && !item.Cutting ? item.Quiet + 1 : 0;
@@ -1411,9 +1487,7 @@ public sealed class MainViewModel : Observable
             case ItemState.Failed: item.Error = null; item.Req.Retried = false; item.State = ItemState.Queued; Pump(); break;
             case ItemState.Paused: if (!working.Contains(item)) { item.State = ItemState.Queued; Pump(); } break;
             default:
-                item.StopFor = ItemState.Paused;
-                if (item.Proc is { } p) Engine.Kill(p);
-                else if (!working.Contains(item)) item.State = ItemState.Paused;
+                Pause(item);
                 break;
         }
         Number();
@@ -1517,16 +1591,16 @@ public sealed class MainViewModel : Observable
     }
 
     /// <summary>Some rows are finished or failed: the list can be cleared of them.</summary>
-    public bool HasEnded => Items.Any(i => !i.Gone && i.State is ItemState.Done or ItemState.Failed) || older.Count > 0;
+    public bool HasEnded => Matches.Any(i => EndedState(i.State)) || older.Any(o => EndedState((ItemState)o.State));
 
     /// <summary>
-    /// Clears the finished and failed rows off the list, those not shown yet too; whatever is under way or paused
+    /// Clears matching finished and failed rows off the list, those not shown yet too; whatever is under way or paused
     /// stays. Downloaded files are never touched. One Undo (or Ctrl+Z) brings them all back where they were.
     /// </summary>
     public void ClearEnded()
     {
         if (older.Any(o => (ItemState)o.State is ItemState.Done or ItemState.Failed)) ShowOlder();
-        var rows = Items.Where(i => !i.Gone && i.State is ItemState.Done or ItemState.Failed).ToList();
+        var rows = Matches.Where(i => EndedState(i.State)).ToList();
         if (rows.Count == 0) return;
         var group = rows.Select(item => (item, TakeOff(item))).ToList();
         Push(new Undone { Group = group, Note = rows.Count == 1 ? "Cleared 1 from the list" : $"Cleared {rows.Count} from the list" });
@@ -2826,6 +2900,7 @@ public sealed class MainViewModel : Observable
     {
         // History has a limit; work in hand does not. Finished and failed rows past the limit leave the list, the
         // screen and the disk (their small pictures) together. Anything unfinished is always kept.
+        int before = GrabbedCount;
         var live = Items.Where(i => !i.Gone).ToList();
         int room = Keep;
         var keep = new List<SavedItem>(Math.Min(live.Count + older.Count, Keep + 8));
@@ -2856,9 +2931,11 @@ public sealed class MainViewModel : Observable
             keep.Add(s); stay.Add(s);
         }
         if (stay.Count != older.Count) { older.Clear(); older.AddRange(stay); Raise(nameof(HasOlder)); Raise(nameof(OlderText)); }
-        Raise(nameof(GrabbedCount));
+        if (keep.Count != before) ListChanged();
         saved.Items = keep;
-        return SavedOk = Store.Save(saved);
+        bool ok = Store.Save(saved);
+        if (ok != SavedOk) { SavedOk = ok; Raise(nameof(SavedOk)); }
+        return ok;
     }
 
     public void RememberSize(double width, double height) { saved.Width = width; saved.Height = height; }

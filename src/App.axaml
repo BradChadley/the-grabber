@@ -31,9 +31,9 @@
     <SolidColorBrush x:Key="TextControlBorderBrush" Color="Transparent" />
     <SolidColorBrush x:Key="TextControlBorderBrushPointerOver" Color="Transparent" />
     <SolidColorBrush x:Key="TextControlBorderBrushFocused" Color="Transparent" />
-    <SolidColorBrush x:Key="TextControlPlaceholderForeground" Color="#5D636E" />
-    <SolidColorBrush x:Key="TextControlPlaceholderForegroundPointerOver" Color="#5D636E" />
-    <SolidColorBrush x:Key="TextControlPlaceholderForegroundFocused" Color="#5D636E" />
+    <SolidColorBrush x:Key="TextControlPlaceholderForeground" Color="#F4F8FF" />
+    <SolidColorBrush x:Key="TextControlPlaceholderForegroundPointerOver" Color="#F4F8FF" />
+    <SolidColorBrush x:Key="TextControlPlaceholderForegroundFocused" Color="#F4F8FF" />
     <SolidColorBrush x:Key="TextControlSelectionHighlightColor" Color="#7A3A2B" />
   </Application.Resources>
 
