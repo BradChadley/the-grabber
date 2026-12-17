@@ -20,7 +20,7 @@ export component SignInPanel inherits Card {
             SymbolButton{factor:root.factor;name:"Close sign-in";glyph:"\u{e711}";click=>{root.cancel();}}
         }
         Muted{font-size:13px * root.factor;height:30px * root.factor;wrap:word-wrap;
-            text:!root.has-link ? "Paste the HTTPS link above to choose the site." : root.browsers.length==0 ? "No supported browser found. Install one or choose a site file." : root.launched ? "Close the browser window after signing in. Then connect to retry this link." : root.separate ? "Use a separate profile for this site. Access ends when you close The Grabber." : "Use your regular profile. Access ends when you close The Grabber.";}
+            text:!root.has-link ? "Paste the HTTPS link above to choose the site." : root.browsers.length==0 ? "No supported browser found. Install one or choose a site file." : root.launched ? "Close the browser window after signing in. Then connect to retry this link." : root.separate ? "Use a separate profile for this site. The Grabber stops using your sign-in when you close it." : "Use your regular profile. The Grabber stops using your sign-in when you close it.";}
         if root.advanced:VerticalLayout {
             HorizontalLayout{height:32px * root.factor;
                 for b in root.browsers:Link{factor:root.factor;label:b=="firefox" ? "Firefox" : b=="edge" ? "Edge" : b=="brave" ? "Brave" : "Chrome";accent:root.browser-name==b;click=>{root.browser-name=b;root.launched=false;}}

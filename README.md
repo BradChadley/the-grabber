@@ -2,7 +2,7 @@
 
 Paste a video or playlist link, choose the quality and format, and save the result. The Grabber can also extract audio, trim clips, fetch subtitles and follow playlists.
 
-**[Download the signed Windows x64 installer](https://github.com/BradChadley/the-grabber/releases/latest/download/TheGrabber-Setup.exe)** · [Release notes](releases/0.9.2.md)
+**[Download the signed Windows x64 installer](https://github.com/BradChadley/the-grabber/releases/latest/download/TheGrabber-Setup.exe)** · [Release notes](releases/0.10.0.md)
 
 ## Updating from 0.8
 
@@ -18,7 +18,7 @@ The Windows release uses Rust, Slint and the existing yt-dlp, FFmpeg and Deno to
 
 The controller routes actions, preview changes, queue rendering, preferences and background events through modules in src/controller. Slint controls and guided sign-in live under src/ui. The instance holding the library lock receives browser links through src/inbox.rs. Each sender commits a separate file. The original incoming.url is still accepted.
 
-Use a disposable GRAB_RUST_DATA directory for each preview. Launch with --preview-test and one of --small, --panels or --wide to capture example screens. The settings test checks invalid entries alongside valid edits. Run --queue-test --stress with an empty scratch library to exercise 10,000 rows. The queue test checks clip reset and playlist destination independence from sign-in choices.
+Use a disposable GRAB_RUST_DATA directory for each preview. Launch with --preview-test and one of --small, --panels or --wide to capture example screens. The settings test checks invalid entries alongside valid edits. For every Settings control by mouse and keyboard, build with --features drive and run python checks/settings.py PATH_TO_EXE SCRATCH_FOLDER. It runs on a hidden desktop and never opens dialogs, browsers or the registry. Run --queue-test --stress with an empty scratch library to exercise 10,000 rows. The queue test checks clip reset and playlist destination independence from sign-in choices.
 
 ## Build
 

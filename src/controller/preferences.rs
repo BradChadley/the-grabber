@@ -108,19 +108,28 @@ impl State {
         if closing {
             if let Err(reason) = s.validate_rate() {
                 s.rate = self.lib.settings.rate.clone();
-                errors.push(reason);
-            }
-            if let Err(reason) = s.validate_lang() {
-                s.lang = self.lib.settings.lang.clone();
-                if s.validate_lang().is_err() {
-                    s.lang = "en".into();
+                if s.validate_rate().is_err() {
+                    s.rate.clear();
                 }
                 errors.push(reason);
             }
+            let checked = s.check_lang();
+            if checked.is_err() || s.lang.is_empty() {
+                s.lang = self.lib.settings.lang.clone();
+                if s.lang.is_empty() || s.check_lang().is_err() {
+                    s.lang = "en".into();
+                }
+            }
+            errors.extend(checked.err());
         }
         s.validate()?;
         if !errors.is_empty() {
-            w.set_msg(format!("Invalid entries discarded. {}", errors.join(" ")).into());
+            let what = if errors.len() == 1 {
+                "That entry wasn’t saved."
+            } else {
+                "Those entries weren’t saved."
+            };
+            w.set_msg(format!("{what} {}", errors.join(" ")).into());
         }
         self.lib.settings = s;
         Ok(())

@@ -126,7 +126,10 @@ impl State {
                         .cloned()
                         .ok_or("Site already removed.")?;
                     self.lib.anonymous_sites.remove(&origin);
-                    w.set_msg("Sign-in prompts allowed. Access still requires approval.".into());
+                    w.set_msg(
+                        "You can sign in to this site again. The Grabber still asks you first."
+                            .into(),
+                    );
                 } else {
                     let link = if what == "block-current" {
                         w.get_link().trim().to_string()
@@ -139,7 +142,7 @@ impl State {
                     self.lib.anonymous_only(&link)?;
                     w.set_access(false);
                     w.set_msg(
-                        "Future requests use anonymous access. Change this in Settings → Browser."
+                        "The Grabber won’t use a sign-in on this site. You can change that in Settings, under Browser."
                             .into(),
                     );
                 }
@@ -160,21 +163,21 @@ impl State {
                 crate::browser::disconnect(origins.get(id).ok_or("Site disconnected.")?);
                 self.connections(w);
                 self.rows(w);
-                w.set_msg("Disconnected this site for future requests.".into());
+                w.set_msg("Disconnected. The Grabber won’t use your sign-in there anymore.".into());
                 return Ok(());
             }
             "disconnect" => {
                 crate::browser::forget();
                 self.connections(w);
                 self.rows(w);
-                w.set_msg("Disconnected for future requests.".into());
+                w.set_msg("Disconnected. The Grabber won’t use your sign-ins anymore.".into());
                 return Ok(());
             }
             "bookmark" => return crate::browser::register(false),
             "extension" => {
                 crate::browser::register(true)?;
                 w.set_edit_setting("guide".into());
-                w.set_msg("Open your browser’s Extensions page, enable Developer mode and load the folder that opened.".into());
+                w.set_msg("On your browser’s Extensions page, turn on Developer mode, choose Load unpacked and pick the folder that opened.".into());
                 return Ok(());
             }
             "restart" => {
@@ -183,7 +186,7 @@ impl State {
                         "Pause downloads and finish checking links before restarting.".into(),
                     );
                 }
-                self.sync(w)?;
+                self.apply_fields(w, w.get_settings())?;
                 self.lib
                     .write(&self.path)
                     .map_err(|e| format!("Could not save before restart. {e}"))?;
@@ -210,7 +213,7 @@ impl State {
             "settings" => {
                 if w.get_settings() {
                     if let Err(reason) = self.apply_fields(w, true) {
-                        w.set_msg(format!("Changes discarded. {reason}").into());
+                        w.set_msg(format!("Your changes weren’t saved. {reason}").into());
                     }
                 } else if let Err(reason) = self.sync(w) {
                     w.set_msg(format!("Using the saved settings. {reason}").into());
@@ -218,7 +221,7 @@ impl State {
                 w.set_edit_setting("".into());
                 w.set_settings(!w.get_settings());
                 if w.get_settings() {
-                    w.set_section(0);
+                    w.set_section(1);
                     w.set_installed(crate::updates::installed());
                     if !w.get_updating() {
                         let tx = self.tx.clone();
@@ -270,7 +273,7 @@ impl State {
             }
             "import" => {
                 let raw = fs::read(old().join("state.json"))
-                    .map_err(|_| "Could not read The Grabber 0.8 state.json.")?;
+                    .map_err(|_| "Couldn’t read your settings from The Grabber 0.8.")?;
                 let data = serde_json::from_slice(&raw).map_err(|e| e.to_string())?;
                 let mut merged = self.lib.clone();
                 let count = merged.import(&data)?;

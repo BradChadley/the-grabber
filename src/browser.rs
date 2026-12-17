@@ -21,6 +21,10 @@ pub fn site(link: &str) -> Result<String, String> {
 fn allow(origin: String, source: Choice) {
     GRANTS.lock().unwrap().insert(origin, source);
 }
+#[cfg(feature = "drive")]
+pub fn stand_in(origin: &str) {
+    allow(origin.into(), Choice::File(home().join("stand-in.txt")));
+}
 pub fn forget() {
     GRANTS.lock().unwrap().clear()
 }
@@ -86,7 +90,7 @@ pub fn sites() -> Vec<String> {
 pub fn label() -> String {
     let names = sites();
     match names.len() {
-        0 => "No site connected".into(),
+        0 => "None right now".into(),
         1 => names[0].clone(),
         n => format!("{n} sites connected"),
     }

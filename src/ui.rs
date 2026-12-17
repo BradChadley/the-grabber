@@ -3,7 +3,7 @@ slint::slint! {
 #[include_path = "src"]
 import { ScrollView, ListView, AboutSlint, ComboBox } from "std-widgets.slint";
 export struct Row { picture:image, has-picture:bool, jump:bool, playlist:bool, id:int, title:string, info:string, action:string, status:string, progress:float }
-import { Label, Muted, SymbolButton, Btn, Link, CountLabel, Field, Tick, ChoiceLine, ToolLink, Card, Hints, Setting, GroupTab } from "ui/controls.slint";
+import { Label, Muted, SymbolButton, Btn, Link, CountLabel, Field, Tick, ChoiceLine, ToolLink, Card, Hints, Setting, NavItem, OptionStrip, SwitchRow } from "ui/controls.slint";
 import { SignInPanel } from "ui/sign-in.slint";
 export component App inherits Window{
 
@@ -12,6 +12,19 @@ export component App inherits Window{
  callback window-command(int);
  property<length> caption-height:36px;
  in-out property<int> section;
+ pure callback settings-error(string,bool,string)->string;
+ out property<string> warning:root.settings ? root.settings-error(root.rate,root.subs,root.lang) : "";
+ function page(n:int) {
+    root.section=n;
+    root.edit-setting="";
+    Hints.detail="";
+ }
+ property<int> nav-request:0;
+ // A button that removes itself takes the keyboard with it, so pressing one gives it to the section list.
+ property<int> handover:Hints.handover;
+ changed handover=>{if root.settings{root.nav-request+=1;}}
+ changed warning=>{if root.warning!=""{root.msg="";}}
+ changed settings=>{if !root.settings{keys.focus();}}
  in-out property<int> frequency:24;
  in-out property<bool> restart-ready;
  in-out property<bool> restarting;
@@ -25,7 +38,7 @@ export component App inherits Window{
  in-out property<string> edit-setting;
  function toggle-setting(which:string){root.edit-setting=root.edit-setting==which ? "" : which;}
 
- in-out property<string> release:"0.9.2 Preview";
+ in-out property<string> release:"0.10.0 Preview";
  title:"The Grabber";background:#0f0f0f;default-font-family:"Segoe UI";
  preferred-width:880px;preferred-height:835px;min-width:680px;min-height:500px;
  in-out property<string> link;
@@ -123,8 +136,9 @@ export component App inherits Window{
  property<float> progress:total<0 ? 1 : min(1,total);
  animate progress{duration:root.motion ? 250ms : 0ms;}
  keys:=FocusScope{ x:0px; y:0px; width:root.width; height:root.height;
+ focus-gained=>{if root.settings{root.nav-request+=1;}}
  key-pressed(e)=>{
- if root.settings && e.text!=Key.Escape{return reject;}
+ if root.settings && e.text!=Key.Escape && !(e.modifiers.control && e.text==","){return reject;}
  if e.modifiers.control && e.text=="," {root.act("settings",0);return accept;}
  if e.text==Key.Escape && !root.settings && root.choosing!="" {root.choosing="";return accept;}
  if e.text==Key.Escape && !root.settings && root.extra && !root.access {root.extra=false;return accept;}
@@ -320,104 +334,148 @@ export component App inherits Window{
  }
  }
  }
- if root.settings:Rectangle{
- init=>{keys.focus();Hints.detail="";self.revealed=true;}
- property<bool> revealed:false;
- opacity:revealed ? 1 : 0;animate opacity{duration:130ms;}
- width:root.width;height:root.height;background:#000000a8;
- TouchArea{clicked=>{root.act("settings",0);}}
- sheet:=Rectangle{
- width:min(600px,root.width - 40px);height:min(root.height - 58px,606px);
- x:(parent.width - self.width)/2;y:max(46px,(parent.height - self.height)/2);
- border-radius:18px;background:#191919;border-width:1px;border-color:#383838;
- drop-shadow-color:#00000080;drop-shadow-blur:26px;drop-shadow-offset-y:10px;
- TouchArea{}
- VerticalLayout{padding-left:22px;padding-right:22px;padding-top:17px;padding-bottom:12px;spacing:9px;
- HorizontalLayout{height:36px;Label{text:"Settings";font-size:22px;font-weight:700;horizontal-stretch:1;}
- SymbolButton{name:"Close settings";glyph:"\u{e711}";click=>{root.act("settings",0);}}}
- HorizontalLayout{height:42px;
- GroupTab{title:"Application";chosen:root.section==0;click=>{root.section=0;root.edit-setting="";Hints.detail="";}}
-GroupTab{title:"Downloads";chosen:root.section==1;click=>{root.section=1;root.edit-setting="";Hints.detail="";}}
-GroupTab{title:"Browser";chosen:root.section==2;click=>{root.section=2;root.edit-setting="";Hints.detail="";}}
-GroupTab{title:"Following";chosen:root.section==3;click=>{root.section=3;root.edit-setting="";Hints.detail="";}}
+ if root.settings:Rectangle {
+    init=>{downloads.focus();Hints.detail="";self.revealed=true;}
+    // Tab goes round from the last control to the gear, then to the open section, never to the page behind.
+    property<int> nav-request:root.nav-request;
+    changed nav-request=>{
+        if root.section==1{downloads.focus();}else if root.section==4{media.focus();}else if root.section==2{browser.focus();}else if root.section==3{following.focus();}else{application.focus();}
+    }
+    property<bool> revealed:false;
+    opacity:revealed ? 1 : 0;animate opacity{duration:130ms;}
+    width:root.width;height:root.height;background:#000000ba;
+    TouchArea{clicked=>{root.act("settings",0);}}
+    sheet:=Rectangle {
+        width:min(752px,root.width - 36px);height:min(root.height - 58px,488px);
+        x:(parent.width - self.width)/2;y:max(46px,(parent.height - self.height)/2);
+        border-radius:12px;background:#0f0f0f;border-width:1px;border-color:#383838;
+        TouchArea{}
+        FocusScope{x:0px;y:0px;width:1px;height:1px;focus-gained=>{gear.focus();}}
+        HorizontalLayout {
+            padding:1px;
+            Rectangle {
+                width:166px;background:#161616;border-radius:11px;
+                VerticalLayout {
+                    padding:9px;spacing:3px;
+                    Label {height:54px;text:"  Settings";font-size:22px;font-weight:650;}
+                    downloads:=NavItem {title:"Downloads";icon:"\u{e896}";chosen:root.section==1;click=>{root.page(1);}move(d)=>{if d>0{media.focus();root.page(4);}else{application.focus();root.page(0);}}}
+                    media:=NavItem {title:"Files & media";icon:"\u{e8a5}";chosen:root.section==4;click=>{root.page(4);}move(d)=>{if d>0{browser.focus();root.page(2);}else{downloads.focus();root.page(1);}}}
+                    browser:=NavItem {title:"Browser";icon:"\u{e774}";chosen:root.section==2;click=>{root.page(2);}move(d)=>{if d>0{following.focus();root.page(3);}else{media.focus();root.page(4);}}}
+                    following:=NavItem {title:"Following";icon:"\u{e728}";chosen:root.section==3;click=>{root.page(3);}move(d)=>{if d>0{application.focus();root.page(0);}else{browser.focus();root.page(2);}}}
+                    application:=NavItem {title:"Application";icon:"\u{e713}";chosen:root.section==0;click=>{root.page(0);}move(d)=>{if d>0{downloads.focus();root.page(1);}else{following.focus();root.page(3);}}}
+                    Rectangle{vertical-stretch:1;}
+                }
+            }
+            VerticalLayout {
+                padding-left:20px;padding-right:15px;
+                HorizontalLayout {height:66px;
+                    Label {horizontal-stretch:1;font-size:20px;font-weight:600;text:["Application","Downloads","Browser","Following","Files & media"][root.section];}
+                    SymbolButton{name:"Close settings";glyph:"\u{e711}";click=>{root.act("settings",0);}}
+                }
+                if root.section==1:ScrollView {
+                    VerticalLayout {padding-right:7px;
+                        HorizontalLayout {height:30px;Label{text:"Downloads at once";font-weight:600;}Rectangle{horizontal-stretch:1;}}
+                        OptionStrip {name:"Downloads at once";options:["1","2","3","4","5","6","7","8"];current:root.parallel - 1;select(i)=>{root.parallel=i + 1;}}
+                        Rectangle{height:12px;}
+                        Label {height:30px;text:"Speed limit for each download (5M is 5 MB a second)";font-weight:600;}
+                        HorizontalLayout {height:38px;spacing:10px;
+                            OptionStrip {name:"Speed limit";options:["None","1M","2M","5M","10M","25M"];
+                                current:root.rate=="" ? 0 : root.rate=="1M" ? 1 : root.rate=="2M" ? 2 : root.rate=="5M" ? 3 : root.rate=="10M" ? 4 : root.rate=="25M" ? 5 : -1;
+                                select(i)=>{root.rate=["","1M","2M","5M","10M","25M"][i];}}
+                            Field {width:106px;hint:"Custom";invalid:root.settings-error(root.rate,false,"")!="";value <=> root.rate;}
+                        }
+                        Rectangle{height:18px;}
+                        Setting{title:"Video folder";value:root.dir;help:root.dir;Link{label:"Open";click=>{root.act("open-video",0);}}Link{label:"Browse…";accent:true;click=>{root.act("folder",0);}}}
+                        Setting{title:"Audio folder";value:root.sound=="" ? "Same as videos" : root.sound;help:root.sound=="" ? root.dir : root.sound;
+                            if root.sound!="":Link{leaves:true;label:"Reset";click=>{root.sound="";}}
+                            Link{label:"Open";click=>{root.act("open-audio",0);}}Link{label:"Browse…";accent:true;click=>{root.act("folder",1);}}}
+                        Rectangle{vertical-stretch:1;}
+                    }
+                }
+                if root.section==4:ScrollView {
+                    VerticalLayout {padding-right:7px;
+                        Label{height:30px;text:"File names";font-weight:600;}
+                        OptionStrip{name:"File names";options:["Title","Channel - Title","Date - Title"];current:root.names=="channel" ? 1 : root.names=="date" ? 2 : 0;select(i)=>{root.names=["title","channel","date"][i];}}
+                        Muted{height:32px;text:(root.names=="channel" ? "Northline - " : root.names=="date" ? "2026-11-28 - " : "")+"The coast [abc123] [1080p].mp4";}
+                        Label{height:32px;text:"MP3 bitrate";font-weight:600;}
+                        OptionStrip{name:"MP3 bitrate";options:["Auto","320K","192K","128K"];current:root.bitrate=="0" ? 0 : root.bitrate=="320K" ? 1 : root.bitrate=="192K" ? 2 : 3;select(i)=>{root.bitrate=["0","320K","192K","128K"][i];}}
+                        Rectangle{height:9px;}
+                        SwitchRow{title:"Download subtitles";checked:root.subs;toggle=>{root.subs=!root.subs;}}
+                        HorizontalLayout{height:40px;spacing:12px;Muted{text:" Language code";}Field{value <=> root.lang;hint:"en or pt-BR";invalid:root.settings-error("",root.subs,root.lang)!="";}}
+                        SwitchRow{title:"Skip sponsor segments";checked:root.sponsors;toggle=>{root.sponsors=!root.sponsors;}}
+                        Rectangle{vertical-stretch:1;}
+                    }
+                }
+                if root.section==2:ScrollView {
+                    VerticalLayout {padding-right:7px;
+                        Label{height:30px;text:"Sign in with";font-weight:600;}
+                        if root.browsers.length==0:Muted{height:36px;text:"No supported browsers found.";}
+                        if root.browsers.length>0:HorizontalLayout{height:36px;alignment:LayoutAlignment.start;
+                            for b in root.browsers:Link{label:b=="firefox" ? "Firefox" : b=="edge" ? "Edge" : b=="chrome" ? "Chrome" : "Brave";accent:b==root.browser-name;click=>{root.browser-name=b;}}}
+                        SwitchRow{title:"Use a separate browser profile";checked:root.separate;toggle=>{root.separate=!root.separate;}}
+ Setting{title:"Signed-in sites";value:root.connection;Link{label:"Sign in";accent:true;click=>{root.act("settings",0);if !root.settings{root.access=true;}}}}
+ for item in root.sites:HorizontalLayout{height:36px;padding-top:3px;padding-bottom:3px;Muted{text:item.title;horizontal-stretch:1;}Link{leaves:true;label:"Stay signed out";click=>{root.act("block-site",item.id);}}Link{leaves:true;label:"Disconnect";click=>{root.act("disconnect-one",item.id);}}}
+ if root.connected:Link{leaves:true;label:"Disconnect all";click=>{root.act("disconnect",0);}}
+ if root.blocked.length>0:Muted{height:25px;text:"Always signed out";}
+ for item in root.blocked:HorizontalLayout{height:34px;padding-top:2px;padding-bottom:2px;Muted{text:item.title;horizontal-stretch:1;overflow:elide;}Link{leaves:true;label:"Allow";click=>{root.act("allow-site",item.id);}}}
+ Muted{height:48px;wrap:word-wrap;text:"The Grabber stops using your sign-ins when you close it. Separate profiles stay on your PC until you choose Forget profile.";}
+ Setting{title:"Extension";value:"Chrome, Edge or Brave";Link{label:root.edit-setting=="guide" ? "Hide steps" : "Show steps";click=>{root.toggle-setting("guide");}}}
+ if root.edit-setting=="guide":VerticalLayout{height:182px;
+ HorizontalLayout{height:51px;Muted{wrap:word-wrap;text:"1. Choose Set up. It connects the extension to The Grabber and opens its folder.";horizontal-stretch:1;}VerticalLayout{padding-top:10px;Link{accent:true;label:"Set up";click=>{root.act("extension",0);}}}}
+ HorizontalLayout{height:70px;Muted{wrap:word-wrap;text:"2. On your browser’s Extensions page, turn on Developer mode, choose Load unpacked and pick that folder.";horizontal-stretch:1;}VerticalLayout{padding-top:20px;Link{label:"Copy path";click=>{root.act("copy-extension",0);}}}}
+ Muted{height:61px;wrap:word-wrap;text:"3. Open The Grabber’s extension and choose Check connection. If you already had it, reload it first.";}
  }
- if root.section==0:ScrollView{
- VerticalLayout{padding-right:5px;
- Setting{icon:"\u{e896}";title:"The Grabber";value:root.release+(root.installed ? "" : "  ·  Portable");help:"Installed copies check daily. Portable copies only update the media tools.";
- if !root.updating:Link{label:root.restart-ready ? "Restart now" : root.installed ? "Check for updates" : "Update tools";accent:true;click=>{root.act(root.restart-ready ? "restart" : "update",0);}}
+ Setting{title:"Bookmark";value:"Send a page to The Grabber";Link{label:"Set up";click=>{root.act("bookmark",0);}}}
+ Rectangle{vertical-stretch:1;}
+ }}
+
+                if root.section==3:ScrollView {
+                    VerticalLayout {padding-right:7px;
+                        Label{height:30px;text:"Check for new videos" + (root.frequency==1 || root.frequency==6 || root.frequency==12 || root.frequency==24 ? "" : " every "+root.frequency+" hours");font-weight:600;}
+                        OptionStrip{name:"Check frequency";options:["Hourly","6 hours","12 hours","Daily"];current:root.frequency==1 ? 0 : root.frequency==6 ? 1 : root.frequency==12 ? 2 : root.frequency==24 ? 3 : -1;select(i)=>{root.frequency=[1,6,12,24][i];}}
+                        Muted{height:42px;text:"The Grabber checks while it’s open. If a check fails, it tries again in an hour.";wrap:word-wrap;}
+ Setting{title:"Following";value:root.follows.length==0 ? "You’re not following any playlists" : root.follows.length==1 ? "1 playlist" : root.follows.length+" playlists";if root.follows.length>0:Link{label:root.checking-lists ? "Stop checking" : "Check all";click=>{root.act(root.checking-lists ? "cancel-checks" : "check-all",0);}}}
+ if root.follows.length==0:Muted{text:"Paste a playlist link and choose Follow. New videos then download on their own.";height:65px;wrap:word-wrap;}
+ for item in root.follows:HorizontalLayout{height:56px;VerticalLayout{horizontal-stretch:1;alignment:center;Label{height:21px;text:item.title;}Muted{height:20px;text:item.info;}}
+ HorizontalLayout{padding-top:13px;Link{off:root.checking-lists;label:"Folder";click=>{root.act("follow-folder",item.id);}}Link{off:root.checking-lists;label:"Check";click=>{root.act("check",item.id);}}Link{leaves:true;label:"Unfollow";click=>{root.act("unfollow",item.id);}}}}
+ Rectangle{vertical-stretch:1;}
+
+                    }
+                }
+                if root.section==0:ScrollView {
+                    VerticalLayout {padding-right:7px;
+ Setting{title:"The Grabber";value:root.release+(root.installed ? "" : "  ·  Portable");help:"An installed copy checks for updates every day. A portable copy only updates its media tools.";
+ if !root.updating:Link{leaves:!root.restart-ready;label:root.restart-ready ? "Restart now" : root.installed ? "Check for updates" : "Update tools";accent:true;click=>{root.act(root.restart-ready ? "restart" : "update",0);}}
  if root.updating:Muted{text:"Checking…";}}
  if root.release-status!="":Muted{height:31px;text:root.release-status;color:#ff996e;}
- Muted{height:43px;wrap:word-wrap;text:root.installed ? "Updates install when you close the app. Your queue is saved." : "This portable copy can update its media tools. Install the app for automatic app updates.";}
- Rectangle{height:root.height<600px ? 1px : 14px;}
- Setting{icon:"\u{e81c}";title:"History";value:"The Grabber 0.8";help:"Import restores prior preferences and adds history. The 0.8 files stay unchanged.";Link{label:"Import…";click=>{root.act("import",0);}}}
- Setting{icon:"\u{e897}";title:"Help";value:"Setup and troubleshooting";Link{label:"Open guide";click=>{root.act("guide",0);}}}
- Setting{icon:"\u{e90f}";title:"Advanced";value:"Media tools and versions";selectable:true;expanded:root.edit-setting=="advanced";choose=>{root.toggle-setting("advanced");}}
+ Setting{title:"Import from 0.8";value:"Preferences and history";help:"Brings back your 0.8 preferences and adds your history. Your 0.8 files don’t change.";Link{label:"Import…";click=>{root.act("import",0);}}}
+ Setting{title:"Help";value:"Setup and troubleshooting";Link{label:"Open guide";click=>{root.act("guide",0);}}}
+ Setting{title:"Media tools";value:"yt-dlp, FFmpeg and Deno";
+    Link{label:root.edit-setting=="advanced" ? "Hide versions" : "Show versions";click=>{root.toggle-setting("advanced");}}}
  if root.edit-setting=="advanced":VerticalLayout{
- Setting{icon:"\u{e945}";title:"yt-dlp";value:root.engine-state;help:"Reads video pages and downloads media. Update installs a managed copy.";
- if !root.updating:Link{label:"Update";accent:true;click=>{root.act("engine-update",0);}}}
- Setting{icon:"\u{e90f}";title:"FFmpeg";value:root.ff-state;help:"Combines video and audio, converts formats and cuts clips.";}
- Setting{icon:"\u{e756}";title:"Deno";value:root.deno-state;help:"Runs the scripts yt-dlp uses to read YouTube pages.";}
+ Setting{title:"yt-dlp";value:root.engine-state;help:"Reads video pages and downloads media. Update installs a managed copy.";
+ if !root.updating:Link{leaves:true;label:"Update";accent:true;click=>{root.act("engine-update",0);}}}
+ Setting{title:"FFmpeg";value:root.ff-state;help:"Combines video and audio, converts formats and cuts clips.";}
+ Setting{title:"Deno";value:root.deno-state;help:"Runs the scripts yt-dlp uses to read YouTube pages.";}
  }
- HorizontalLayout{height:44px;Muted{text:"The Grabber for Windows";horizontal-stretch:1;}Link{label:root.edit-setting=="about" ? "Hide credits" : "About";click=>{root.toggle-setting("about");}}}
- if root.edit-setting=="about":HorizontalLayout{height:85px;alignment:center;AboutSlint{}}
+ HorizontalLayout{height:44px;padding-top:7px;padding-bottom:7px;Muted{text:"The Grabber for Windows";horizontal-stretch:1;}Link{label:root.edit-setting=="about" ? "Hide credits" : "About";click=>{root.toggle-setting("about");}}}
+ if root.edit-setting=="about":HorizontalLayout{height:112px;alignment:center;AboutSlint{}}
  Rectangle{vertical-stretch:1;}
  }}
- if root.section==1:ScrollView{
- VerticalLayout{padding-right:5px;
- Setting{icon:"\u{e700}";title:"Downloads";value:root.parallel==1 ? "One at a time" : root.parallel+" at a time";selectable:true;expanded:root.edit-setting=="parallel";choose=>{root.toggle-setting("parallel");}help:"Set how many downloads can run together.";}
- if root.edit-setting=="parallel":HorizontalLayout{height:40px;alignment:center;spacing:10px;
- for n in [1,2,3,4,5,6,7,8]:Link{label:n;accent:n==root.parallel;click=>{root.parallel=n;root.edit-setting="";}}}
- Setting{icon:"\u{ec4a}";title:"Speed limit";value:root.rate=="" ? "No limit" : root.rate+"/s per download";selectable:true;expanded:root.edit-setting=="rate";choose=>{root.toggle-setting("rate");}help:"Applies to new downloads. Enter 5M or 800K for a custom limit.";}
- if root.edit-setting=="rate":HorizontalLayout{height:46px;spacing:4px;
- for rate in ["","1M","2M","5M","10M","25M"]:Link{label:rate=="" ? "No limit" : rate;accent:rate==root.rate;click=>{root.rate=rate;root.edit-setting="";}}
- Field{hint:"Custom";value <=> root.rate;}}
- Setting{icon:"\u{e714}";title:"Video folder";value:root.dir;Link{label:"Open";click=>{root.act("open-video",0);}}Link{label:"Browse";click=>{root.act("folder",0);}}}
- Setting{icon:"\u{e8d6}";title:"Audio folder";value:root.sound=="" ? "Same as videos" : root.sound;help:root.sound=="" ? root.dir : root.sound;if root.sound!="":Link{label:"Reset";click=>{root.sound="";}}Link{label:"Open";click=>{root.act("open-audio",0);}}Link{label:"Browse";click=>{root.act("folder",1);}}}
- Setting{icon:"\u{e8ac}";title:"File names";value:root.names=="channel" ? "Channel - Title" : root.names=="date" ? "Date - Title" : "Title";selectable:true;expanded:root.edit-setting=="names";choose=>{root.toggle-setting("names");}help:"The video ID and quality help distinguish different downloads.";}
- if root.edit-setting=="names":HorizontalLayout{height:36px;alignment:center;spacing:12px;for x in ["title","channel","date"]:Link{label:x=="title" ? "Title" : x=="channel" ? "Channel - Title" : "Date - Title";accent:root.names==x;click=>{root.names=x;root.edit-setting="";}}}
- Muted{height:27px;text:"Example    "+(root.names=="channel" ? "Northline - " : root.names=="date" ? "2026-11-28 - " : "")+"The coast [abc123] [1080p].mp4";}
- Setting{icon:"\u{e767}";title:"MP3 bitrate";value:root.bitrate=="0" ? "Automatic" : root.bitrate;selectable:true;expanded:root.edit-setting=="bitrate";choose=>{root.toggle-setting("bitrate");}}
- if root.edit-setting=="bitrate":HorizontalLayout{height:38px;alignment:center;spacing:14px;for x in ["0","320K","192K","128K"]:Link{label:x=="0" ? "Auto" : x;accent:root.bitrate==x;click=>{root.bitrate=x;root.edit-setting="";}}}
- Setting{icon:"\u{e7f0}";title:"Subtitles";value:root.subs ? (root.lang=="en" ? "English" : root.lang) : "Off";selectable:true;expanded:root.edit-setting=="subs";choose=>{root.toggle-setting("subs");}}
- if root.edit-setting=="subs":HorizontalLayout{height:42px;spacing:8px;Link{label:root.subs ? "Turn off" : "Turn on";click=>{root.subs=!root.subs;}}Field{value <=> root.lang;hint:"Language code, e.g. en";}}
- Setting{icon:"\u{e8cc}";title:"Sponsors";value:root.sponsors ? "Skip sponsor segments" : "Keep sponsor segments";Link{label:root.sponsors ? "Keep" : "Skip";click=>{root.sponsors=!root.sponsors;}}}
- Rectangle{vertical-stretch:1;}
- }}
- if root.section==2:ScrollView{
- VerticalLayout{padding-right:5px;
- Setting{icon:"\u{e77b}";title:"Sign in with";value:root.browsers.length==0 ? "No browser detected" : root.browser-name=="firefox" ? "Firefox" : root.browser-name=="edge" ? "Edge" : root.browser-name=="chrome" ? "Chrome" : "Brave";selectable:true;expanded:root.edit-setting=="browser";choose=>{root.toggle-setting("browser");}}
- if root.edit-setting=="browser":HorizontalLayout{height:40px;alignment:center;spacing:8px;
- for b in root.browsers:Link{label:b=="firefox" ? "Firefox" : b=="edge" ? "Edge" : b=="chrome" ? "Chrome" : "Brave";accent:b==root.browser-name;click=>{root.browser-name=b;root.edit-setting="";}}
- if root.browsers.length==0:Muted{text:"No supported browsers found.";}}
- Setting{icon:"\u{e8a7}";title:"Profile";value:root.separate ? "Separate profile" : "Regular profile";Link{label:root.separate ? "Use regular" : "Use separate";click=>{root.separate=!root.separate;}}}
- Setting{icon:"\u{e774}";title:"Access";value:root.connection;Link{label:"Sign in";accent:true;click=>{root.act("settings",0);if !root.settings{root.access=true;}}}}
- for item in root.sites:HorizontalLayout{height:36px;Muted{text:item.title;horizontal-stretch:1;}Link{label:"Stay signed out";click=>{root.act("block-site",item.id);}}Link{label:"Disconnect";click=>{root.act("disconnect-one",item.id);}}}
- if root.connected:Link{label:"Disconnect all";click=>{root.act("disconnect",0);}}
- if root.blocked.length>0:Muted{height:25px;text:"Always signed out";}
- for item in root.blocked:HorizontalLayout{height:34px;Muted{text:item.title;horizontal-stretch:1;overflow:elide;}Link{label:"Allow";click=>{root.act("allow-site",item.id);}}}
- Muted{height:48px;wrap:word-wrap;text:"Access ends when you close The Grabber. Separate profiles stay on disk until you forget them.";}
- Setting{icon:"\u{e71b}";title:"Extension";value:"Chrome, Edge or Brave";Link{label:root.edit-setting=="guide" ? "Hide steps" : "Setup";click=>{root.toggle-setting("guide");}}}
- if root.edit-setting=="guide":VerticalLayout{height:129px;
- HorizontalLayout{height:35px;Muted{text:"1. Register this app and open the extension folder.";horizontal-stretch:1;}Link{accent:true;label:"Set up";click=>{root.act("extension",0);}}}
- HorizontalLayout{height:46px;Muted{wrap:word-wrap;text:"2. In your browser’s Extensions page, enable Developer mode and choose Load unpacked. Select that folder.";horizontal-stretch:1;}Link{label:"Copy path";click=>{root.act("copy-extension",0);}}}
- Muted{height:48px;wrap:word-wrap;text:"3. Open The Grabber extension and select Check connection. If already installed, reload the extension first.";}
- }
- Setting{icon:"\u{e734}";title:"Bookmark";value:"Send a page to The Grabber";Link{label:"Set it up";click=>{root.act("bookmark",0);}}}
- Rectangle{vertical-stretch:1;}
- }}
- if root.section==3:ScrollView{
- VerticalLayout{padding-right:5px;
- Setting{icon:"\u{e823}";title:"Check every";value:root.frequency==24 ? "Day" : root.frequency==1 ? "Hour" : root.frequency+" hours";selectable:true;expanded:root.edit-setting=="frequency";choose=>{root.toggle-setting("frequency");}help:"Checks run while the app is open. Failed checks retry after an hour.";}
- if root.edit-setting=="frequency":HorizontalLayout{height:38px;alignment:center;spacing:14px;for n in [1,6,12,24]:Link{label:n==24 ? "Daily" : n==1 ? "Hourly" : n+" hours";accent:n==root.frequency;click=>{root.frequency=n;root.edit-setting="";}}}
- Setting{icon:"\u{e728}";title:"Following";value:root.follows.length==0 ? "No playlists" : root.follows.length==1 ? "1 playlist" : root.follows.length+" playlists";if root.follows.length>0:Link{label:root.checking-lists ? "Stop checking" : "Check all";click=>{root.act(root.checking-lists ? "cancel-checks" : "check-all",0);}}}
- if root.follows.length==0:Muted{text:"Read a playlist and choose Follow. New videos download automatically while the app is open.";height:65px;wrap:word-wrap;}
- for item in root.follows:HorizontalLayout{height:56px;VerticalLayout{horizontal-stretch:1;Label{text:item.title;}Muted{text:item.info;}}if !root.checking-lists:Link{label:"Folder";click=>{root.act("follow-folder",item.id);}}if !root.checking-lists:Link{label:"Check";click=>{root.act("check",item.id);}}Link{label:"Unfollow";click=>{root.act("unfollow",item.id);}}}
- Rectangle{vertical-stretch:1;}
- }}
- HorizontalLayout{height:root.height<600px ? 40px : 55px;spacing:7px;Muted{wrap:word-wrap;horizontal-stretch:1;color:root.msg!="" ? #ffad81 : #afafaf;text:root.msg!="" ? root.msg : Hints.detail!="" ? Hints.detail : root.section==0 && root.edit-setting=="advanced" ? "Managed copies update automatically. External copies stay in place." : root.section==0 ? "Choose Advanced to check individual media tools." : root.section==1 ? "Hover over a folder to see its full path. Changes are saved when you close Settings." : root.section==2 ? "Selecting a browser does not authorize access to any site." : "Unfollowing keeps the videos already downloaded.";}
- if root.msg!="":SymbolButton{name:"Dismiss";glyph:"\u{e711}";click=>{root.msg="";}}}
- }
- }
+
+                Rectangle {height:1px;background:#232323;}
+                HorizontalLayout {height:50px;spacing:7px;
+                    Muted{wrap:word-wrap;horizontal-stretch:1;color:root.warning!="" || root.msg!="" ? #ffad81 : #afafaf;
+                        text:root.msg!="" ? root.msg : root.warning!="" ? root.warning+" If you close Settings now, the old value stays." : Hints.detail!="" ? Hints.detail : "Changes save when you close Settings.";}
+                    SymbolButton{
+                        // Slint drops the keyboard from a hidden button, so this one stays until the section list has it.
+                        property<bool> idle:root.msg=="" && self.focused;
+                        changed idle=>{if self.idle{root.nav-request+=1;}}
+                        visible:root.msg!="" || self.focused;width:root.msg!="" ? 34px : 0px;name:"Dismiss";glyph:"\u{e711}";click=>{root.msg="";}}
+                }
+            }
+        }
+    }
  }
  // Keep the caption above the settings backdrop and outside the scrolling content.
  Rectangle{x:0px;y:0px;width:root.width;height:root.caption-height;background:#0f0f0f;
@@ -429,7 +487,8 @@ GroupTab{title:"Following";chosen:root.section==3;click=>{root.section=3;root.ed
  Label{text:i==0 ? "\u{e921}" : i==1 ? (root.maximized-frame ? "\u{e923}" : "\u{e922}") : "\u{e8bb}";font-family:"Segoe MDL2 Assets";font-size:10px;horizontal-alignment:center;color:#f0f0f0;}
  button:=TouchArea{clicked=>{root.window-command(i);}}
  }}
- SymbolButton{x:parent.width - (root.custom-caption ? 178px : 43px);y:1px;height:34px;name:"Settings";glyph:"\u{e713}";loud:root.settings;hint-below:true;click=>{root.act("settings",0);}}
+ gear:=SymbolButton{x:parent.width - (root.custom-caption ? 178px : 43px);y:1px;height:34px;name:"Settings";glyph:"\u{e713}";loud:root.settings;hint-below:true;click=>{root.act("settings",0);}}
+ FocusScope{enabled:root.settings;focus-on-click:false;x:0px;y:0px;width:1px;height:1px;focus-gained=>{root.nav-request+=1;}}
  }
  }
 }

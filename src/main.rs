@@ -3,6 +3,10 @@ mod app;
 mod bridge;
 mod browser;
 mod controller;
+#[cfg(all(feature = "drive", feature = "stable-channel"))]
+compile_error!("The drive feature is for checks and never ships.");
+#[cfg(feature = "drive")]
+mod drive;
 mod engine;
 mod frame;
 mod inbox;

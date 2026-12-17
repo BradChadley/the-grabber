@@ -67,6 +67,20 @@ pub fn start() -> Result<(), Box<dyn std::error::Error>> {
         }
     };
     let w = App::new()?;
+    w.on_settings_error(|rate, subtitles, language| {
+        let options = Options {
+            rate: rate.trim().into(),
+            subs: subtitles,
+            lang: language.trim().into(),
+            ..Options::default()
+        };
+        options
+            .validate_rate()
+            .and_then(|_| options.check_lang())
+            .err()
+            .unwrap_or_default()
+            .into()
+    });
     if cfg!(feature = "stable-channel") {
         w.set_release(env!("CARGO_PKG_VERSION").into());
     }
@@ -423,16 +437,22 @@ pub fn start() -> Result<(), Box<dyn std::error::Error>> {
             let mut result = None;
             match step {
                 0 => click(591., 18.),
-                1 if u.get_settings() => {
-                    click(302., 170.);
+                1 if u.get_settings() && u.get_section() == 1 => {
+                    u.window().dispatch_event(WindowEvent::KeyPressed {
+                        text: Key::DownArrow.into(),
+                    });
+                    u.window().dispatch_event(WindowEvent::KeyReleased {
+                        text: Key::DownArrow.into(),
+                    });
                 }
-                2 if u.get_section() == 1 => click(350., 223.),
-                3 if u.get_edit_setting() == "parallel" => {
-                    u.set_parallel(6);
+                2 if u.get_section() == 4 => click(90., 231.),
+                3 if u.get_section() == 1 => {
+                    click(556., 260.);
+                    assert_eq!(u.get_parallel(), 6);
                     u.set_frequency(12);
                     u.set_browser_name("edge".into());
                     u.set_separate(true);
-                    click(637., 122.);
+                    click(702., 180.);
                 }
                 4 if !u.get_settings() && u.get_parallel() == 6 => click(591., 18.),
                 5 if u.get_settings() => {
@@ -448,14 +468,14 @@ pub fn start() -> Result<(), Box<dyn std::error::Error>> {
                 6 if !u.get_settings()
                     && u.get_parallel() == 5
                     && u.get_rate().is_empty()
-                    && u.get_msg().contains("discarded") =>
+                    && u.get_msg().contains("wasn’t saved") =>
                 {
                     click(591., 18.)
                 }
                 7 if u.get_settings() => {
                     u.set_subs(true);
                     u.set_lang("bad!".into());
-                    click(45., 600.);
+                    click(6., 600.);
                 }
                 8 if !u.get_settings() && u.get_lang() != "bad!" => {
                     u.set_link("https://sample.example.test/private?token=demo".into());
@@ -568,6 +588,7 @@ pub fn start() -> Result<(), Box<dyn std::error::Error>> {
                     u.set_link("".into());
                     u.invoke_act("settings".into(), 0);
                     u.set_section(1);
+                    u.set_dir(r"C:\Media\Videos".into());
                 }
                 5 => {
                     u.set_section(2);
@@ -613,7 +634,7 @@ pub fn start() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 9 if env::args().any(|a| a == "--small") => {
                     u.invoke_act("settings".into(), 0);
-                    u.window().set_size(slint::LogicalSize::new(680., 520.));
+                    u.window().set_size(slint::LogicalSize::new(680., 500.));
                     data.borrow_mut().sample_playlist(&u);
                     u.set_extra(true);
                     u.set_subs(true);
@@ -621,12 +642,23 @@ pub fn start() -> Result<(), Box<dyn std::error::Error>> {
                 10 if env::args().any(|a| a == "--small") => {
                     u.invoke_act("settings".into(), 0);
                     u.set_section(1);
+                    u.set_dir(r"C:\Media\Videos".into());
                 }
                 11 if env::args().any(|a| a == "--small") => {
+                    u.set_section(4);
+                    u.set_subs(true);
+                    u.set_names("channel".into());
+                }
+                12 if env::args().any(|a| a == "--small") => {
+                    u.set_section(1);
+                    u.set_rate("5MB".into());
+                }
+                13 if env::args().any(|a| a == "--small") => {
+                    u.set_rate("".into());
                     u.set_section(0);
                     u.set_edit_setting("advanced".into());
                 }
-                12 if env::args().any(|a| a == "--small") => {
+                14 if env::args().any(|a| a == "--small") => {
                     u.invoke_act("settings".into(), 0);
                     u.set_link("https://example.org/sample".into());
                     u.set_access(true);
@@ -641,6 +673,8 @@ pub fn start() -> Result<(), Box<dyn std::error::Error>> {
             step += 1;
         });
     }
+    #[cfg(feature = "drive")]
+    let _drive = crate::drive::start(&w, state.clone());
     w.show()?;
     let frame = Rc::new(std::cell::Cell::new(state.borrow().lib.jobs.is_empty()));
     let pending = frame.clone();

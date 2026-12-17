@@ -1,4 +1,4 @@
-THE GRABBER    /    Rust 0.9.2 Preview
+THE GRABBER    /    Rust 0.10.0 Preview
 Windows x64
 
 Extract the entire portable ZIP before starting. Keep the included Microsoft
@@ -15,18 +15,19 @@ and sponsor controls. Enter seconds or h:mm:ss. Leave End blank to go
 to the end. Editing the link clears the clip times. Check the destination
 under the toolbar and click Download to start.
 
-The gear opens Settings. Select a tab, then click a value with a chevron
-to see choices. Close with Escape, the cross or a click outside to save.
+The gear or Ctrl+comma opens Settings. Pick a section on the left. Tab and
+the arrow keys work too. Close with Escape, the cross or a click outside to
+save.
 
-Invalid speed or subtitle entries revert while other valid edits are saved.
-Open Advanced under Application for media tool versions. Managed copies belong to this
+If a speed or language isn't valid, the old value stays and your other
+changes are saved. Choose Show versions under Application for media tool versions. Managed copies belong to this
 app. External tools and copies from 0.8 are left in place. Update beside
 yt-dlp updates only that tool. Update tools checks all three. Installed
 copies can also check the application, monitor progress and restart after a
 verified update. Pause active downloads before using Restart now.
 
-Downloads controls simultaneous jobs, per-file speed, folders, file names,
-audio bitrate, subtitles and sponsor handling. Browser remembers the chosen
+Downloads has how many run at once, the speed limit and folders. Files &
+media has file names, MP3 bitrate, subtitles and sponsor segments. Browser remembers the chosen
 browser and window type. Site access requires a separate action.
 
 Settings shows which tools were found. On a PC with The Grabber 0.8,
@@ -97,7 +98,7 @@ site. Only the HTTPS origin is saved for this preference. Settings >
 Browser > Allow restores prompts. You must still approve access again.
 This setting affects the desktop app. It does not sign you out of a browser.
 
-Settings > Browser > Extension > Setup shows the steps. Set up opens a folder. On the Extensions page in
+Settings > Browser > Extension > Show steps has the steps. Set up opens a folder. On the Extensions page in
 Chrome, Edge or Brave, enable Developer mode and choose Load unpacked.
 Select that folder. Its toolbar button sends a page address to the app.
 Right-click a direct video, audio element or HLS playlist link to save it

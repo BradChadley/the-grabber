@@ -1,11 +1,13 @@
 [package]
 name = "the-grabber"
-version = "0.9.2"
+version = "0.10.0"
 edition = "2024"
 build = "build.rs"
 
 [features]
 stable-channel=[]
+# Checks only: lets a script click and type in the window. Never in a release build.
+drive=[]
 
 [dependencies]
 tempfile = "3.27"

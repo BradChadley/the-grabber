@@ -7,14 +7,14 @@ $base=$PSScriptRoot
 if (!(Test-Path $GrabberVpk)) {throw 'Velopack is not configured'}
 if (!$Trial -and (!(Test-Path $GrabberSignFile) -or !$GrabberSigner)) {throw 'Signing is not configured'}
 $id='TheGrabberRustApp'
-$version=if ($Trial) {'0.9.0-beta.0'} else {'0.9.2-preview.1'}
+$version=if ($Trial) {'0.9.0-beta.0'} else {'0.10.0-preview.1'}
 $channel='rust'
 $exe='TheGrabber-Rust.exe'
 $title='The Grabber Rust'
 if ($Stable) {
  if ($Binary) {throw 'Stable builds compile from source. Omit -Binary.'}
  $id='TheGrabberApp'
- $version='0.9.2'
+ $version='0.10.0'
  $channel='win'
  $exe='TheGrabber.exe'
  $title='The Grabber'
@@ -36,7 +36,7 @@ Copy-Item -LiteralPath $Binary -Destination "$staging/$exe"
 Copy-Item "$base/Setup.txt","$base/LICENSE","$base/Slint-License.md" -Destination $staging
 if ($Stable) {
  $guide=Get-Content "$base/Setup.txt" -Raw
- $guide=$guide.Replace('0.9.2 Preview','0.9.2').Replace('TheGrabber-Rust.exe',$exe).Replace('TheGrabberRust\library.json','TheGrabber\rust\library.json').Replace('separate Rust channel','Windows channel').Replace('The 0.8 installer and update channel remain separate.','The first launch imports 0.8 automatically when there is no Rust library.')
+ $guide=$guide.Replace('0.10.0 Preview','0.10.0').Replace('TheGrabber-Rust.exe',$exe).Replace('TheGrabberRust\library.json','TheGrabber\rust\library.json').Replace('separate Rust channel','Windows channel').Replace('The 0.8 installer and update channel remain separate.','The first launch imports 0.8 automatically when there is no Rust library.')
  Set-Content "$staging/Setup.txt" $guide
 }
 $pack=@('pack','--packId',$id,'--packVersion',$version,'--packDir',$staging.FullName,'--outputDir',$output.FullName,

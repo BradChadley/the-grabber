@@ -134,48 +134,56 @@ impl State {
     }
     pub(super) fn follows(&self, w: &App) {
         w.set_checking_lists(self.checking.is_some() || !self.pending_checks.is_empty());
-        w.set_follows(model(
-            self.lib
-                .follows
-                .iter()
-                .enumerate()
-                .map(|(i, f)| Row {
-                    id: i as i32,
-                    title: f.title.clone().into(),
-                    info: if self.checking.as_deref() == Some(&f.url) {
-                        "Checking…".into()
-                    } else if self.pending_checks.contains(&f.url) {
-                        "Waiting to check".into()
-                    } else if f.problem.is_empty() {
-                        {
-                            let time = chrono::DateTime::from_timestamp(f.checked, 0)
-                                .filter(|_| f.checked > 0)
-                                .map(|d| {
-                                    d.with_timezone(&chrono::Local)
-                                        .format("%b %e, %H:%M")
-                                        .to_string()
-                                })
-                                .unwrap_or_else(|| "Not checked".into());
-                            let fmt = if f.options.quality == "Audio" {
-                                &f.options.audio
-                            } else {
-                                &f.options.video
-                            };
-                            format!(
-                                "{} {}  ·  {time}  ·  {} new",
-                                f.options.quality,
-                                fmt.to_uppercase(),
-                                f.last_new
-                            )
-                            .into()
-                        }
-                    } else {
-                        f.problem.clone().into()
-                    },
-                    ..Default::default()
-                })
-                .collect(),
-        ));
+        let rows: Vec<Row> = self
+            .lib
+            .follows
+            .iter()
+            .enumerate()
+            .map(|(i, f)| Row {
+                id: i as i32,
+                title: f.title.clone().into(),
+                info: if self.checking.as_deref() == Some(&f.url) {
+                    "Checking…".into()
+                } else if self.pending_checks.contains(&f.url) {
+                    "Waiting to check".into()
+                } else if f.problem.is_empty() {
+                    {
+                        let time = chrono::DateTime::from_timestamp(f.checked, 0)
+                            .filter(|_| f.checked > 0)
+                            .map(|d| {
+                                d.with_timezone(&chrono::Local)
+                                    .format("%b %e, %H:%M")
+                                    .to_string()
+                            })
+                            .unwrap_or_else(|| "Not checked".into());
+                        let fmt = if f.options.quality == "Audio" {
+                            &f.options.audio
+                        } else {
+                            &f.options.video
+                        };
+                        format!(
+                            "{} {}  ·  {time}  ·  {} new",
+                            f.options.quality,
+                            fmt.to_uppercase(),
+                            f.last_new
+                        )
+                        .into()
+                    }
+                } else {
+                    f.problem.clone().into()
+                },
+                ..Default::default()
+            })
+            .collect();
+        // Change rows where they stand: a new model would remove the button that has the keyboard.
+        let shown = w.get_follows();
+        if shown.row_count() == rows.len() {
+            for (i, row) in rows.into_iter().enumerate() {
+                shown.set_row_data(i, row);
+            }
+        } else {
+            w.set_follows(model(rows));
+        }
         w.set_follow_label(
             if !self.page.list || w.get_link().split_whitespace().count() != 1 {
                 ""

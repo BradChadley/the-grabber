@@ -121,22 +121,31 @@ impl Options {
     }
     pub fn validate_rate(&self) -> Result<(), String> {
         if !self.rate.is_empty() {
-            let raw = self.rate.trim_end_matches(['M', 'K', 'm', 'k']);
-            if raw.len() + 1 < self.rate.len()
-                || !raw.parse::<f64>().is_ok_and(|v| v.is_finite() && v > 0.)
-            {
+            // yt-dlp takes plain digits with one optional decimal part, so 1e5, .5M and +5M fail there.
+            let raw = self
+                .rate
+                .strip_suffix(['M', 'K', 'm', 'k'])
+                .unwrap_or(&self.rate);
+            let plain = raw.split('.').count() <= 2
+                && raw
+                    .split('.')
+                    .all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()));
+            if !plain || !raw.parse::<f64>().is_ok_and(|v| v.is_finite() && v > 0.) {
                 return Err("Use a speed like 5M or 800K.".into());
             }
         }
         Ok(())
     }
     pub fn validate_lang(&self) -> Result<(), String> {
-        if self.subs
-            && (self.lang.is_empty()
-                || !self
-                    .lang
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || c == '-'))
+        if self.subs { self.check_lang() } else { Ok(()) }
+    }
+    /// Settings checks what was typed even while subtitles are off, so a bad code is never saved.
+    pub fn check_lang(&self) -> Result<(), String> {
+        if (self.subs && self.lang.is_empty())
+            || !self
+                .lang
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-')
         {
             return Err("Enter a subtitle language like en or pt-BR.".into());
         }
@@ -265,6 +274,13 @@ impl Library {
             Err(e) if e.kind() == io::ErrorKind::NotFound => Self::default(),
             Err(e) => return Err(e),
         };
+        // 0.9.2 saved speeds and languages that stop every download. Drop them here.
+        if lib.settings.validate_rate().is_err() {
+            lib.settings.rate.clear();
+        }
+        if lib.settings.check_lang().is_err() {
+            lib.settings.lang = "en".into();
+        }
         for j in &mut lib.jobs {
             lib.next = lib.next.max(j.id);
             if matches!(j.phase, Phase::Queued | Phase::Running) {
@@ -494,4 +510,26 @@ mod recovery {
             1
         )
     }
+}
+#[test]
+fn settings_accept_only_what_yt_dlp_reads() {
+    let check = |rate: &str, lang: &str, subs| {
+        let o = Options {
+            rate: rate.into(),
+            lang: lang.into(),
+            subs,
+            ..Default::default()
+        };
+        (o.validate_rate().is_ok(), o.check_lang().is_ok())
+    };
+    for good in ["", "5M", "800k", "2.5M", "500000"] {
+        assert!(check(good, "en", true).0, "{good}");
+    }
+    for bad in [
+        "5MB", "5MM", "0", "-1", ".5M", "5.", "+5M", "1e5", "inf", "1.2.3M", "M",
+    ] {
+        assert!(!check(bad, "en", true).0, "{bad}");
+    }
+    assert!(check("", "pt-BR", true).1 && check("", "", false).1);
+    assert!(!check("", "", true).1 && !check("", "bad!", false).1);
 }

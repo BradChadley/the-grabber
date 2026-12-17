@@ -9,7 +9,7 @@ use crate::{
     state::*,
     ui::{App, Row},
 };
-use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
+use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 use std::{
     collections::HashMap,
     fs,
@@ -226,7 +226,8 @@ impl State {
                 j.pause()
             }
         }
-        let _ = self.sync(w);
+        // With Settings still open, one bad entry must not lose the other changes.
+        let _ = self.apply_fields(w, w.get_settings());
         self.undo.clear();
         self.discard_removed(w);
         self.save(w)
