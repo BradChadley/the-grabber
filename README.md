@@ -2,7 +2,7 @@
 
 Paste a video or playlist link, choose the quality and format, and save the result. The Grabber can also extract audio, trim clips, fetch subtitles and follow playlists.
 
-**[Download the signed Windows x64 installer](https://github.com/BradChadley/the-grabber/releases/latest/download/TheGrabber-Setup.exe)** · [Release notes](releases/0.9.0.md)
+**[Download the signed Windows x64 installer](https://github.com/BradChadley/the-grabber/releases/latest/download/TheGrabber-Setup.exe)** · [Release notes](releases/0.9.1.md)
 
 ## Updating from 0.8
 

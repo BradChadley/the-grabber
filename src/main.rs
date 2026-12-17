@@ -4,6 +4,7 @@ mod bridge;
 mod browser;
 mod controller;
 mod engine;
+mod frame;
 mod inbox;
 mod playlists;
 mod queue;

@@ -7,6 +7,10 @@ import { Label, Muted, SymbolButton, Btn, Link, CountLabel, Field, Tick, ChoiceL
 import { SignInPanel } from "ui/sign-in.slint";
 export component App inherits Window{
 
+ in property<bool> custom-caption:false;
+ in property<bool> maximized-frame:false;
+ callback window-command(int);
+ property<length> caption-height:36px;
  in-out property<int> section;
  in-out property<int> frequency:24;
  in-out property<bool> restart-ready;
@@ -21,8 +25,8 @@ export component App inherits Window{
  in-out property<string> edit-setting;
  function toggle-setting(which:string){root.edit-setting=root.edit-setting==which ? "" : which;}
 
- in-out property<string> release:"0.9.0 RC 3";
- title:"The Grabber   /   "+root.release;background:#0f0f0f;default-font-family:"Segoe UI";
+ in-out property<string> release:"0.9.1 Preview";
+ title:"The Grabber";background:#0f0f0f;default-font-family:"Segoe UI";
  preferred-width:880px;preferred-height:835px;min-width:680px;min-height:500px;
  in-out property<string> link;
  in-out property<string> choosing;
@@ -99,10 +103,22 @@ export component App inherits Window{
  property<int> more-row:-1;
  in-out property<int> drag-index:-1;
  property<float> zoom:max(1,min(2.6,min(self.width / 1080px,self.height / 775px)));
- property<bool> compact:access || ready || extra || busy || search || count>0 || link!="";
+ out property<bool> compact:access || ready || extra || busy || search || count>0;
+ callback expand-window();
+ changed compact=>{ if self.compact { root.expand-window(); } }
+ in property<bool> motion:true;
+ property<float> landing:compact ? 0 : 1;
+ animate landing { duration:root.motion ? 300ms : 0ms;easing:ease-out; }
+ // The idle mark, underline and link field share a width and a height budget.
+ property<length> idle-width:min(self.width * 0.86, self.height * 1.58, 2860px);
+ property<length> idle-size:idle-width / 5.34;
+ property<float> idle-scale:max(1,min(3.2,idle-width / 757px));
+ property<length> column:710px * zoom + (idle-width - 710px * zoom) * landing;
+ property<float> input-scale:zoom + (1.52 * idle-scale - zoom) * landing;
+ property<length> bar-height:50px * input-scale;
  property<bool> dense:ready || access || (self.height < 680px && compact);
- property<length> size:(dense ? 34px : compact ? 48px : 96px) * root.zoom;
- animate size{duration:250ms;easing:ease-out;}
+ property<length> size:compact ? (dense ? 34px : 48px) * zoom : idle-size;
+ animate size{duration:root.motion ? 300ms : 0ms;easing:ease-out;}
  keys:=FocusScope{ x:0px; y:0px; width:root.width; height:root.height;
  key-pressed(e)=>{
  if root.settings && e.text!=Key.Escape{return reject;}
@@ -118,17 +134,14 @@ export component App inherits Window{
  return reject;
  }
  FocusScope{enabled:!root.settings;width:root.width;height:root.height;
- ScrollView{width:root.width;height:root.height;horizontal-scrollbar-policy:always-off;
- VerticalLayout{min-height:root.height;
- padding-left:max((18px * root.zoom),(parent.width - 710px * root.zoom)/2);padding-right:max((18px * root.zoom),(parent.width - 710px * root.zoom)/2);
+ ScrollView{y:root.caption-height;width:root.width;height:root.height - root.caption-height;horizontal-scrollbar-policy:always-off;
+ VerticalLayout{min-height:root.height - root.caption-height;
+ padding-left:max((18px * root.zoom),(parent.width - root.column)/2);padding-right:max((18px * root.zoom),(parent.width - root.column)/2);
  padding-top:10px * root.zoom;padding-bottom:12px * root.zoom;spacing:(root.dense ? 6px : 10px) * root.zoom;
- HorizontalLayout{height:(32px * root.zoom);spacing:(8px * root.zoom);
- if root.can-undo:Link{factor:root.zoom;label:"Undo";click=>{root.act("undo",0);}}
- Rectangle{horizontal-stretch:1;}
- SymbolButton{factor:root.zoom;name:"Settings";glyph:"\u{e713}";click=>{root.act("settings",0);}}
- }
  Rectangle{
- height:root.size * 1.48;
+ property<length> offset:root.landing * max(0px,(root.height - root.idle-size * 1.48 - 76px * root.idle-scale)/2 - 15px * root.zoom - root.caption-height);
+ height:root.size * 1.48 + self.offset;
+ Rectangle{y:parent.offset;height:root.size * 1.48;width:parent.width;
  Label{y:(0px * root.zoom);x:(0px * root.zoom);width:parent.width;text:"T   H   E";font-size:root.size * 0.17;font-weight:300;height:root.size * 0.2;horizontal-alignment:center;}
  HorizontalLayout{
  y:root.size * 0.1;height:root.size * 1.1;alignment:center;spacing:(0px * root.zoom);
@@ -136,15 +149,16 @@ export component App inherits Window{
  text:letter;font-family:"Segoe UI Black";font-weight:900;font-size:root.size;color:[#ff9c48,#ff9048,#ff8549,#ff774c,#ff6d50,#ff6059,#ff545e][i];vertical-alignment:center;
  }
  }
- Rectangle{width:root.size * 4.92;x:(parent.width - self.width)/2;y:root.size * 1.27;height:root.compact ? (3px * root.zoom) : (6px * root.zoom);border-radius:(3px * root.zoom);background:#2b2b2b;
+ Rectangle{width:root.size * 4.92;x:(parent.width - self.width)/2;y:root.size * 1.27;height:root.compact ? (3px * root.zoom) : (6px * root.idle-scale);border-radius:(3px * root.zoom);background:#2b2b2b;
  Rectangle{x:(0px * root.zoom);height:parent.height;border-radius:(3px * root.zoom);width:parent.width * (root.total<0 ? 1 : root.total);background:@linear-gradient(90deg,#ff9c48,#ff545e);animate width{duration:250ms;}}
  }
  }
- Rectangle{height:(50px * root.zoom);border-width:(1px * root.zoom);border-radius:(11px * root.zoom);border-color:link-box.focused ? #ff754f : #3b3b3b;background:#191919;
+ }
+ Rectangle{height:root.bar-height;border-width:(1px * root.zoom);border-radius:(11px + 5px * root.landing) * root.zoom;border-color:link-box.focused ? #ff754f : #3b3b3b;background:#191919;
  HorizontalLayout{padding-left:(2px * root.zoom);padding-right:(7px * root.zoom);spacing:(3px * root.zoom);
- link-box:=Field{factor:root.zoom;init=>{self.focus();}border-width:(0px * root.zoom);background:transparent;height:(50px * root.zoom);value <=> root.link;hint:"Paste a link here";submit=>{if root.ready && !root.access && root.chosen>0 {root.act("download",0);}else if !root.ready && !root.busy {root.inspect();}}changed=>{root.changed();}}
- if root.link!="":SymbolButton{factor:root.zoom;name:"Clear link";glyph:"\u{e711}";click=>{root.act("clear",0);}}
- if !root.ready:SymbolButton{factor:root.zoom;name:root.busy ? "Stop reading" : root.link=="" ? "Paste link" : "Read link";glyph:root.busy ? "\u{e71a}" : root.link=="" ? "\u{e77f}" : "\u{e72a}";loud:true;click=>{root.inspect();}}
+ link-box:=Field{factor:root.input-scale;init=>{self.focus();}border-width:(0px * root.zoom);background:transparent;height:root.bar-height;value <=> root.link;hint:"Paste a link here";submit=>{if root.ready && !root.access && root.chosen>0 {root.act("download",0);}else if !root.ready && !root.busy {root.inspect();}}changed=>{root.changed();}}
+ if root.link!="":SymbolButton{factor:root.input-scale;name:"Clear link";glyph:"\u{e711}";click=>{root.act("clear",0);}}
+ if !root.ready:SymbolButton{factor:root.input-scale;name:root.busy ? "Stop reading" : root.link=="" ? "Paste link" : "Read link";glyph:root.busy ? "\u{e71a}" : root.link=="" ? "\u{e77f}" : "\u{e72a}";loud:true;click=>{root.inspect();}}
  }}
  if !root.settings && root.msg!="":HorizontalLayout{height:(36px * root.zoom);spacing:(8px * root.zoom);
  Muted{font-size:13px * root.zoom;text:root.msg;horizontal-stretch:1;color:#ffb284;wrap:word-wrap;}
@@ -251,12 +265,7 @@ export component App inherits Window{
  ComboBox{width:(148px * root.zoom);model:["All statuses","Active","Waiting","Paused","Done","Failed"];current-value:root.kind=="All" ? "All statuses" : root.kind;selected(mode)=>{root.kind=mode=="All statuses" ? "All" : mode;root.page-no=1;root.filter();}}
  }
  if root.count>0 && root.jobs.length==0:Muted{font-size:13px * root.zoom;text:"No matching downloads";height:(32px * root.zoom);}
- if root.count==0 && root.ready:Rectangle{vertical-stretch:1;}
- if root.count==0 && !root.ready:Rectangle{vertical-stretch:1;
- VerticalLayout{alignment:center;spacing:(7px * root.zoom);
- Label{text:"Your downloads will appear here";horizontal-alignment:center;font-weight:600;font-size:(17px * root.zoom);}
- Muted{font-size:13px * root.zoom;text:"Paste a video, a playlist, or several links at once.";horizontal-alignment:center;}
- }}
+ if root.count==0:Rectangle{vertical-stretch:1;}
  if root.count>0:ListView{min-height:88px * root.zoom;vertical-stretch:1;
  for job[index] in root.jobs:Rectangle{
  property<bool> expanded:root.more-row==job.id;
@@ -315,8 +324,8 @@ export component App inherits Window{
  width:root.width;height:root.height;background:#000000a8;
  TouchArea{clicked=>{root.act("settings",0);}}
  sheet:=Rectangle{
- width:min(600px,root.width - 40px);height:min(root.height - 60px,606px);
- x:(parent.width - self.width)/2;y:(parent.height - self.height)/2;
+ width:min(600px,root.width - 40px);height:min(root.height - 58px,606px);
+ x:(parent.width - self.width)/2;y:max(46px,(parent.height - self.height)/2);
  border-radius:18px;background:#191919;border-width:1px;border-color:#383838;
  drop-shadow-color:#00000080;drop-shadow-blur:26px;drop-shadow-offset-y:10px;
  TouchArea{}
@@ -336,7 +345,7 @@ GroupTab{title:"Following";chosen:root.section==3;click=>{root.section=3;root.ed
  if root.updating:Muted{text:"Checking…";}}
  if root.release-status!="":Muted{height:31px;text:root.release-status;color:#ff996e;}
  Muted{height:43px;wrap:word-wrap;text:root.installed ? "Updates install when you close the app. Your queue is saved." : "This portable copy can update its media tools. Install the app for automatic app updates.";}
- Rectangle{height:14px;}
+ Rectangle{height:root.height<600px ? 1px : 14px;}
  Setting{icon:"\u{e81c}";title:"History";value:"The Grabber 0.8";help:"Import restores prior preferences and adds history. The 0.8 files stay unchanged.";Link{label:"Import…";click=>{root.act("import",0);}}}
  Setting{icon:"\u{e897}";title:"Help";value:"Setup and troubleshooting";Link{label:"Open guide";click=>{root.act("guide",0);}}}
  Setting{icon:"\u{e90f}";title:"Advanced";value:"Media tools and versions";selectable:true;expanded:root.edit-setting=="advanced";choose=>{root.toggle-setting("advanced");}}
@@ -402,10 +411,22 @@ GroupTab{title:"Following";chosen:root.section==3;click=>{root.section=3;root.ed
  for item in root.follows:HorizontalLayout{height:56px;VerticalLayout{horizontal-stretch:1;Label{text:item.title;}Muted{text:item.info;}}if !root.checking-lists:Link{label:"Folder";click=>{root.act("follow-folder",item.id);}}if !root.checking-lists:Link{label:"Check";click=>{root.act("check",item.id);}}Link{label:"Unfollow";click=>{root.act("unfollow",item.id);}}}
  Rectangle{vertical-stretch:1;}
  }}
- HorizontalLayout{height:55px;spacing:7px;Muted{wrap:word-wrap;horizontal-stretch:1;color:root.msg!="" ? #ffad81 : #afafaf;text:root.msg!="" ? root.msg : Hints.detail!="" ? Hints.detail : root.section==0 && root.edit-setting=="advanced" ? "Managed copies update automatically. External copies stay in place." : root.section==0 ? "Choose Advanced to check individual media tools." : root.section==1 ? "Hover over a folder to see its full path. Changes are saved when you close Settings." : root.section==2 ? "Selecting a browser does not authorize access to any site." : "Unfollowing keeps the videos already downloaded.";}
+ HorizontalLayout{height:root.height<600px ? 40px : 55px;spacing:7px;Muted{wrap:word-wrap;horizontal-stretch:1;color:root.msg!="" ? #ffad81 : #afafaf;text:root.msg!="" ? root.msg : Hints.detail!="" ? Hints.detail : root.section==0 && root.edit-setting=="advanced" ? "Managed copies update automatically. External copies stay in place." : root.section==0 ? "Choose Advanced to check individual media tools." : root.section==1 ? "Hover over a folder to see its full path. Changes are saved when you close Settings." : root.section==2 ? "Selecting a browser does not authorize access to any site." : "Unfollowing keeps the videos already downloaded.";}
  if root.msg!="":SymbolButton{name:"Dismiss";glyph:"\u{e711}";click=>{root.msg="";}}}
  }
  }
+ }
+ // Keep the caption above the settings backdrop and outside the scrolling content.
+ Rectangle{x:0px;y:0px;width:root.width;height:root.caption-height;background:#0f0f0f;
+ if root.can-undo && !root.settings:Link{x:10px;y:1px;height:34px;label:"Undo";click=>{root.act("undo",0);}}
+ if root.custom-caption:HorizontalLayout{x:parent.width - 138px;width:138px;height:parent.height;
+ for cmd[i] in ["Minimize",root.maximized-frame ? "Restore" : "Maximize","Close"]:Rectangle{
+ width:46px;background:button.has-hover ? (i==2 ? #c42b1c : button.pressed ? #393939 : #292929) : transparent;
+ accessible-role:AccessibleRole.button;accessible-label:cmd;accessible-action-default=>{root.window-command(i);}
+ Label{text:i==0 ? "\u{e921}" : i==1 ? (root.maximized-frame ? "\u{e923}" : "\u{e922}") : "\u{e8bb}";font-family:"Segoe MDL2 Assets";font-size:10px;horizontal-alignment:center;color:#f0f0f0;}
+ button:=TouchArea{clicked=>{root.window-command(i);}}
+ }}
+ SymbolButton{x:parent.width - (root.custom-caption ? 178px : 43px);y:1px;height:34px;name:"Settings";glyph:"\u{e713}";loud:root.settings;hint-below:true;click=>{root.act("settings",0);}}
  }
  }
 }

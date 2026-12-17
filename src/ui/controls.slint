@@ -6,6 +6,7 @@ export component SymbolButton inherits Rectangle{in property<float> factor:1;
  in property<string> name;
  in property<string> glyph;
  in property<bool> loud;
+ in property<bool> hint-below;
  callback click();
  width:(34px * root.factor);min-height:(30px * root.factor);preferred-height:(34px * root.factor);
  accessible-role:button;accessible-label:name;accessible-action-default=>{root.click();}
@@ -30,7 +31,7 @@ export component SymbolButton inherits Rectangle{in property<float> factor:1;
  property<bool> over:hit.has-hover;
  changed over=>{if !root.over{root.hint=false;}}
  if root.hint || keyboard.has-focus:Rectangle{
- height:(22px * root.factor);y:(parent.height - (34px * root.factor))/2 - (19px * root.factor);x:parent.width - self.width;width:caption.preferred-width + (14px * root.factor);background:#383838;border-radius:(5px * root.factor);
+ height:(22px * root.factor);y:root.hint-below ? parent.height + 2px : (parent.height - (34px * root.factor))/2 - (19px * root.factor);x:parent.width - self.width;width:caption.preferred-width + (14px * root.factor);background:#383838;border-radius:(5px * root.factor);
  caption:=Label{text:root.name;font-size:(12px * root.factor);horizontal-alignment:center;}
  }
 }

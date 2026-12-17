@@ -68,13 +68,26 @@ pub fn start() -> Result<(), Box<dyn std::error::Error>> {
     };
     let w = App::new()?;
     if cfg!(feature = "stable-channel") {
-        w.set_release("0.9.0".into());
+        w.set_release(env!("CARGO_PKG_VERSION").into());
     }
     if lib.width >= 680. && lib.height >= 500. {
         w.window().set_size(slint::LogicalSize::new(
             lib.width.min(1920.),
             lib.height.min(1080.),
         ));
+    }
+    let expanded_height = if lib.height >= 500. {
+        lib.height.min(1080.)
+    } else {
+        835.
+    };
+    if lib.jobs.is_empty() {
+        let width = if lib.width >= 680. {
+            lib.width.min(1920.)
+        } else {
+            880.
+        };
+        w.window().set_size(slint::LogicalSize::new(width, 500.));
     }
     let state = Rc::new(RefCell::new(State::new(lib, path)));
     state.borrow().display(&w);
@@ -198,6 +211,7 @@ pub fn start() -> Result<(), Box<dyn std::error::Error>> {
     timer.start(TimerMode::Repeated, Duration::from_millis(120), move || {
         if let Some(u) = weak.upgrade() {
             if let Ok(mut s) = data.try_borrow_mut() {
+                u.set_maximized_frame(u.window().is_maximized());
                 s.tick(&u)
             }
         }
@@ -408,7 +422,7 @@ pub fn start() -> Result<(), Box<dyn std::error::Error>> {
             };
             let mut result = None;
             match step {
-                0 => click(707., 26.),
+                0 => click(591., 18.),
                 1 if u.get_settings() => {
                     click(302., 170.);
                 }
@@ -420,7 +434,7 @@ pub fn start() -> Result<(), Box<dyn std::error::Error>> {
                     u.set_separate(true);
                     click(637., 122.);
                 }
-                4 if !u.get_settings() && u.get_parallel() == 6 => click(707., 26.),
+                4 if !u.get_settings() && u.get_parallel() == 6 => click(591., 18.),
                 5 if u.get_settings() => {
                     u.set_parallel(5);
                     u.set_rate("invalid".into());
@@ -436,7 +450,7 @@ pub fn start() -> Result<(), Box<dyn std::error::Error>> {
                     && u.get_rate().is_empty()
                     && u.get_msg().contains("discarded") =>
                 {
-                    click(707., 26.)
+                    click(591., 18.)
                 }
                 7 if u.get_settings() => {
                     u.set_subs(true);
@@ -627,8 +641,23 @@ pub fn start() -> Result<(), Box<dyn std::error::Error>> {
             step += 1;
         });
     }
-    w.run()?;
-    state.borrow_mut().shutdown(&w);
+    w.show()?;
+    let frame = Rc::new(std::cell::Cell::new(state.borrow().lib.jobs.is_empty()));
+    let pending = frame.clone();
+    let weak = w.as_weak();
+    // Winit creates the native window when the event loop starts.
+    Timer::single_shot(Duration::from_millis(32), move || {
+        if let Some(w) = weak.upgrade() {
+            crate::frame::install(&w, expanded_height, pending);
+        }
+    });
+    slint::run_event_loop()?;
+    let preserve = frame.get();
+    w.hide()?;
+
+    state
+        .borrow_mut()
+        .shutdown(&w, preserve.then_some(expanded_height));
     if !w.get_restarting() && env::var_os("GRAB_RUST_DATA").is_none() {
         crate::updates::apply()
     }

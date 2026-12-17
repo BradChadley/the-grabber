@@ -3890,6 +3890,7 @@ dependencies = [
  "i-slint-renderer-software",
  "once_cell",
  "pin-weak",
+ "raw-window-handle",
  "slint-macros",
  "vtable",
 ]
@@ -4219,13 +4220,14 @@ checksum = "f18aa187839b2bdb1ad2fa35ead8c4c2976b64e4363c386d45ac0f7ee85c9233"
 
 [[package]]
 name = "the-grabber"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "arboard",
  "chrono",
  "image",
  "percent-encoding",
  "png",
+ "raw-window-handle",
  "rfd",
  "semver",
  "serde",

@@ -209,11 +209,13 @@ impl State {
         w.set_start("".into());
         w.set_end("".into())
     }
-    pub fn shutdown(&mut self, w: &App) {
+    pub fn shutdown(&mut self, w: &App, preferred: Option<f32>) {
         let size = w.window().size().to_logical(w.window().scale_factor());
         if size.width >= 680. && size.height >= 500. {
             self.lib.width = size.width;
-            self.lib.height = size.height;
+            self.lib.height = preferred
+                .filter(|_| (size.height - 500.).abs() < 1.)
+                .unwrap_or(size.height);
         }
         self.stop_read(w);
         for s in self.workers.values() {
