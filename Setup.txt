@@ -1,0 +1,129 @@
+THE GRABBER    /    Rust 0.9.0 RC 3
+Windows x64
+
+Extract the entire portable ZIP before starting. Keep the included Microsoft
+vcruntime140.dll beside the executable.
+Run TheGrabber-Rust.exe. Paste one or more links or click the clipboard
+icon. For playlists click a row to include or exclude a video. Use Deselect
+all to clear the selection, Select all to restore it or New only to skip
+previous downloads. Follow checks for future videos.
+
+Choose a quality and file type in the bottom toolbar. Video choices are
+MP4, WebM and Original. Choose Audio for MP3, M4A or Original.
+Save to changes the destination. Options opens clip times, subtitles
+and sponsor controls. Enter seconds or h:mm:ss. Leave End blank to go
+to the end. Editing the link clears the clip times. Check the destination
+under the toolbar and click Download to start.
+
+The gear opens Settings. Select a tab, then click a value with a chevron
+to see choices. Close with Escape, the cross or a click outside to save.
+
+Invalid speed or subtitle entries revert while other valid edits are saved.
+Open Advanced under Application for media tool versions. Managed copies belong to this
+app. External tools and copies from 0.8 are left in place. Update beside
+yt-dlp updates only that tool. Update tools checks all three. Installed
+copies can also check the application, monitor progress and restart after a
+verified update. Pause active downloads before using Restart now.
+
+Downloads controls simultaneous jobs, per-file speed, folders, file names,
+audio bitrate, subtitles and sponsor handling. Browser remembers the chosen
+browser and window type. Site access requires a separate action.
+
+Settings shows which tools were found. On a PC with The Grabber 0.8,
+this build can reuse the existing yt-dlp, FFmpeg and Deno executables.
+It also searches the bin folder beside the executable and your PATH.
+Missing tools are fetched from their official GitHub releases when needed.
+The app verifies SHA-256 digests before switching to a new tool directory.
+It manages its own copies, leaving other installations alone.
+
+If automatic setup is unavailable, install yt-dlp, FFmpeg (including
+ffprobe) and Deno.
+For a portable setup, put their Windows binaries in bin beside the app.
+Keep all supporting files from multi-file builds. Restart after setup.
+
+https://github.com/yt-dlp/yt-dlp/releases
+https://ffmpeg.org/download.html
+https://github.com/denoland/deno/releases
+
+The Rust app keeps its library at %LOCALAPPDATA%\TheGrabberRust\library.json.
+Settings > Application > Import reads the old state.json,
+replaces Rust preferences and appends history. It leaves the old state alone.
+Failed jobs keep their errors. Other unfinished imports are paused. A retry starts a new Rust download. Sign-ins
+and partial files are not migrated. The import also reads 0.8's lists folder.
+It restores per-list downloads, New only preferences and subscription history.
+If the old seen list is unavailable, the first check sets a fresh baseline.
+Choose Review on an unfinished playlist. The app matches saved video IDs
+against current entries and skips delivered items. If only positions were
+saved, reselect the videos manually. Avoid running both queues at once.
+
+Follow checks daily while the app is open. Settings > Following offers hourly, six-hour, twelve-hour and daily checks. Failed checks retry after an hour.
+Download the selected items separately to get the current videos. Settings
+lets you check individual subscriptions, check them all in sequence or
+stop checking. Stopping checks leaves downloads already queued in place.
+
+Use the two bars to pause and the triangle to resume or play. Hover over a symbol for its name.
+Right-click a row or use the three dots to reopen its page, read it again, copy the link, move a waiting job to the front or back, or retry failed videos in its playlist.
+
+The x button removes a row and stops its download. It leaves existing files
+on disk. Removed jobs retain partial data while Undo is available.
+After Undo expires, The Grabber removes recognized partial files from
+its marked work folder. Paused jobs keep their data. Temporary files are isolated per job in a
+hidden .grabbing- folder. Repeat downloads get a numbered filename. Undo restores the last removed row or group.
+Resume uses yt-dlp's partial download support when the server allows it.
+After restarting the app, use Resume to continue interrupted downloads.
+
+SIGNING IN
+
+Paste one HTTPS link. A sign-in challenge opens the sign-in panel. You can also choose Settings > Browser > Sign in. Pick a browser and open it. Sign in
+on the website yourself. Close the browser window if it locks its profile.
+Choose Connect & retry to authorize yt-dlp's browser support. Separate window is on by
+default. It uses an app-specific profile per site and browser. Disconnect
+ends access for future requests. To remove a separate profile, close its
+window, paste the site link, select the same browser and use Forget profile.
+This requires confirmation. It leaves regular browser profiles untouched.
+When a download needs sign-in after a successful preview, use Sign in on
+its row. You can then retry failed jobs for that site.
+
+The app tries a link without signing in first. On a sign-in challenge it
+can retry through yt-dlp for the exact HTTPS origin you approved. Multiple
+sites can be connected during one run. In Settings, disconnect sites
+individually or all at once. This affects future requests. Closing the app
+forgets all grants. A site-specific Netscape file can be selected instead.
+yt-dlp may access the selected profile's cookie store. Browser encryption
+or locks may prevent access.
+
+Choose Stay signed out to stop prompts and revoke future access for a
+site. Only the HTTPS origin is saved for this preference. Settings >
+Browser > Allow restores prompts. You must still approve access again.
+This setting affects the desktop app. It does not sign you out of a browser.
+
+Settings > Browser > Extension > Setup shows the steps. Set up opens a folder. On the Extensions page in
+Chrome, Edge or Brave, enable Developer mode and choose Load unpacked.
+Select that folder. Its toolbar button sends a page address to the app.
+Right-click a direct video, audio element or HLS playlist link to save it
+with the browser. For an embedded player choose Save media on this page
+in the extension. Keep the tab open. The extension uses activeTab and
+scripting only on your request. It can assemble a single browser-accessible,
+unencrypted, finite HLS video with muxed TS or fragmented MP4 segments
+within browser storage limits. External video hosts must permit the page to read the stream through CORS. Use the desktop downloader for other streams.
+The browser handles the transfer. After completion the extension sends
+the local file path and size to The Grabber for history. The signed app
+registers its native messaging host only when you choose Browser extension.
+After an app update, run Set up again and reload the unpacked extension.
+Click Check connection in the extension to verify desktop communication.
+This check sends no media details and adds nothing to the download list. An APP badge indicates a
+streaming manifest. Send the page to the desktop app to download the media.
+Streaming players may not offer a direct file. The extension does not read
+cookies. Only links explicitly sent with the toolbar button use the URL
+handoff. The app never starts downloading a handed-off URL without a click.
+
+UPDATES
+
+Installed copies check the separate Rust channel daily and apply a verified
+newer package on exit. Portable copies only update the media tools. Settings
+also offers a manual check. The helper intervals are one day for yt-dlp and
+Deno and 30 days for FFmpeg. No public Rust release is required for local use.
+The 0.8 installer and update channel remain separate.
+
+Uninstall removes the Rust library, managed tools and marked private browser profiles. Legacy data stays in place. Remove the unpacked extension
+from your browser when you no longer need it. Your downloads are yours.

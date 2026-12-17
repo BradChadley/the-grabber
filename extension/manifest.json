@@ -1,0 +1,21 @@
+{
+  "manifest_version": 3,
+  "name": "The Grabber Rust",
+  "version": "0.9.0.11",
+  "description": "Send a page to The Grabber, or save a direct video with your browser.",
+  "permissions": [
+    "activeTab",
+    "scripting",
+    "contextMenus",
+    "downloads",
+    "nativeMessaging"
+  ],
+  "background": {
+    "service_worker": "worker.js"
+  },
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "The Grabber"
+  },
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAvhJ06wIChJR04S8Q7KOFR1gVbnABYAJPEIF4y9z8Ve/wrPTRtqmAdgmz1QqSctVweKxV14xVA7L2bxjIoiyu639ffPiTwCxFWuthidh66UFONXxMsEQM+ZGpfwSebWIcr/xQo1SDxKW8y3KvJnN3rokCkMv+EQejsB/hvtNT8pnL1C8pbeiB72LCVYBVHQtP7+0HWNdmuLU3UVD4avYHJ8tUYDbrb4fWytzYx3nTlKDQHH2o5c4Zy51yy6D6uBdjwAQM7QxDnu4j8RQ3RSlh6Bk6S8gGQYOBhjHLzCRNOhSa1oCahC8CSGd5a2p9PsCHn1YTrRDj/fUW5eaWK6CalQIDAQAB"
+}

@@ -1,57 +1,84 @@
-# The Grabber
+# The Grabber for Windows
 
-Paste a link, get the video. A small Windows app that puts a plain, fast screen on top of [yt-dlp](https://github.com/yt-dlp/yt-dlp).
+Paste a video or playlist link, choose the quality and format, and save the result. The Grabber can also extract audio, trim clips, fetch subtitles and follow playlists.
 
-**Get it:** download `TheGrabber-Setup.exe` from the [latest release](https://github.com/BradChadley/the-grabber/releases/latest) and run it. The app keeps itself up to date from then on.
+**[Download the signed Windows x64 installer](https://github.com/BradChadley/the-grabber/releases/latest/download/TheGrabber-Setup.exe)** · [Release notes](releases/0.9.0.md)
 
-- One screen: the link box, the choices for that link, and the downloads list.
-- Sizes as plain tiles (Best, 1080p, 720p, Audio only), always with sound.
-- Playlists and channels (pick which videos, or only the ones not downloaded before), several links at once, subtitles, skip sponsors.
-- A cut-out part, with progress. From YouTube, when it is quicker, the whole video is downloaded and the part cut on the PC (measured: 48 s instead of nearly three minutes for five minutes of 720p).
-- File types: MP4 that plays everywhere, the smallest file (WebM, with the AV1 or VP9 picture), or as the site has it. Video files carry their title, channel, date and chapters, and an MP4 its cover picture.
-- Pause, resume and cancel on each row, "Try all again" when several didn't work, how many at once and a speed limit in Settings.
-- Uses the sign-ins you already have in Chrome, Edge or Brave: connect your browser once, with a small extension, and it hands over one site's sign-in when that site asks for one. (After uninstalling, remove the extension in the browser's own list.) With Firefox there's nothing to connect. A separate sign-in window or a cookies file works too.
-- Undo (Ctrl+Z) for a cleared link, a row removed from the list, or a canceled download.
-- If your PC doesn't have yt-dlp, ffmpeg and deno, it downloads them and keeps its own copies up to date (yt-dlp and deno daily, ffmpeg monthly). A download or read that fails in a way a newer yt-dlp might fix updates it and tries once more by itself.
-- Opens in about 0.2 s and holds about 16 to 26 MB.
+## Updating from 0.8
 
-Built with C# and Avalonia 12 on .NET 10, compiled to one native exe.
+Finish active downloads before updating. The installed app can update directly to 0.9.0. The first launch imports your history and preferences into `%LOCALAPPDATA%\TheGrabber\rust` and leaves your 0.8 library intact. Unfinished transfers restart from the beginning.
 
-## Where things live
+Set up the browser extension again in Settings → Browser → Extension. Browser sessions do not migrate. For players with separate audio tracks or restricted cross-origin streams, send the page to the desktop app and follow its sign-in prompts.
 
-| What | Where |
-|---|---|
-| The installed app | `%LOCALAPPDATA%\TheGrabberApp` |
-| The engine (yt-dlp, deno, ffmpeg) | `%LOCALAPPDATA%\TheGrabber\bin` |
-| The list and settings | `%LOCALAPPDATA%\TheGrabber\state.json` |
-| Sites signed in to, a browser profile each | `%LOCALAPPDATA%\TheGrabber\signin` |
-| The browser extension and its bridge | `%LOCALAPPDATA%\TheGrabber\browser` |
-| Which videos of each list were taken | `%LOCALAPPDATA%\TheGrabber\lists` |
+## Development
 
-Uninstalling (Windows Settings, Apps) removes all of them. Your downloads stay where you saved them.
+The Windows release uses Rust, Slint and the existing yt-dlp, FFmpeg and Deno tools. The C# version is archived under [legacy/0.8](legacy/0.8). The [setup guide](Setup.txt) describes the separate Rust test build. The official build uses the Windows channel and the library path above.
 
-## Scripts
+## Desktop structure
 
-| Script | What it does |
-|---|---|
-| `build.ps1` | Debug build. `-Publish` makes the native exe in `out\`. |
-| `release.ps1` | Packs the native exe into an installer and an update package with [Velopack](https://velopack.io), signed. Uploads only with `-Publish`. |
-| `shots.ps1` | Draws made-up states of the app to `work\shots` for checking its look. |
-| `check.ps1` | Runs the real app on a real link end to end, on scratch data, silently. |
-| `measure.ps1` | Start time and memory. |
+The controller routes actions, preview changes, queue rendering, preferences and background events through modules in src/controller. Slint controls and guided sign-in live under src/ui. The instance holding the library lock receives browser links through src/inbox.rs. Each sender commits a separate file. The original incoming.url is still accepted.
 
-Building needs the .NET 10 SDK and, for the native exe, the Visual Studio C++ build tools. An optional `local.ps1` beside the scripts (not in the repo) can set `$GrabberSdk` to a .NET SDK folder and `$GrabberPackages` to a folder of NuGet packages already on the PC; without it, `dotnet` on PATH and nuget.org are used. `release.ps1` reads its signing script and checks from the same file (see the top of the script).
+Use a disposable GRAB_RUST_DATA directory for each preview. Launch with --preview-test and one of --small, --panels or --wide to capture example screens. The settings test checks invalid entries alongside valid edits. Run --queue-test --stress with an empty scratch library to exercise 10,000 rows. The queue test checks clip reset and playlist destination independence from sign-in choices.
 
-## Updates
+## Build
 
-An installed copy checks this repository's releases a few seconds after it starts, at most once a day, and quietly downloads a newer version. It installs when you close the app. Settings shows the version and has the words Check and Restart now.
+Use Rust stable for x86_64-pc-windows-msvc, the Visual Studio C++ build tools and Windows SDK. Run the following in this folder.
 
-## How downloads are kept safe
+    cargo build --release --locked --features stable-channel
+    cargo test --release --locked
 
-Each download works in its own hidden folder (`.grabbing-<id>`) inside the folder its file will end up in. Only that folder is ever cleaned, and only after it is proven to be the download's own. A finished file moves out under a free name ("Title (2).mp4" when "Title.mp4" is taken), so nothing already there is touched.
+Omit `--features stable-channel` for a side-by-side development build. Copy target/release/the-grabber.exe, the x64 Visual Studio Redistributable vcruntime140.dll and Setup.txt together. The executable embeds icon.ico. Keep the notices with the binary. The source is based on the original MIT project. Slint's license is included separately. Its About widget appears in Settings.
 
-`sketch.html` is the first sketch the app was built from.
+## Reproduce the local checks
 
-## License
+Run ./check.ps1 in PowerShell 7 with Python 3, FFmpeg and yt-dlp available. The script creates a three-second test video, serves it over loopback, exercises the downloader and runs the desktop callbacks for a throttled download, pause, resume, clear and undo. The Settings test also sends pointer events to the gear, Downloads tab, At once selector, close icon and backdrop, sends Escape and reads back the stored preferences. The check uses isolated temporary data. It leaves the test media in the reported temporary directory for inspection.
 
-MIT. See [LICENSE](LICENSE).
+## Implementation
+
+- src/ui.rs contains the Slint window and controls.
+- src/app.rs wires up callbacks and the optional isolated test modes.
+- src/controller.rs manages scheduling, event dispatch, subscription checks and undo.
+- src/engine.rs supervises process trees with Windows job objects and parses metadata and progress.
+- src/state.rs handles library storage, validation and the one-way 0.8 import.
+
+- src/queue.rs handles common link aliases, drag ordering and combined progress.
+- src/browser.rs handles browser opening, per-origin consent for yt-dlp and the browser link protocol.
+- extension/ contains the Chromium extension. Run node extension-check.cjs to test its browser API handlers with mocks.
+- src/updates.rs checks the selected release channel and maintains verified tools in versioned directories.
+
+## Package a local build
+
+Use release.ps1 with -Config pointing at the existing untracked local.ps1, -Binary pointing at the release executable, and -Destination pointing at a fresh staging folder. Use -Trial for the unsigned beta 0 test fixture. For a production package, use -Stable and omit -Binary. This builds the Windows channel from source. The signed package uses the configured signing service and checks signatures. This script has no publication step.
+
+## Update testing
+
+Set GRAB_RUST_DATA to a new scratch directory, GRAB_TEST_APP to the extracted beta 0 lib/app folder and GRAB_TEST_FEED to the signed side-by-side feed folder. Run cargo test --locked --release updates::staged_update -- --ignored --nocapture. The test downloads the local package through Velopack and checks its identity, SHA-256 and pending version. It does not install anything.
+
+For opt-in public site testing set GRAB_RUST_DATA to another fresh scratch directory and run cargo test --locked --release live::websites -- --ignored --nocapture. A failed site fails the test even when the other downloads succeed. No connection is granted in this test.
+
+## Browser and playlist checks
+
+The session fixture uses loopback only. If Firefox is installed, check.ps1 also opens a new disposable profile for the synthetic login and verifies download and disconnect, including a protected HLS playlist, a public playlist with protected segments and a deliberately missing segment. The desktop subscription check exercises cancellation and a failed request followed by two baseline checks. Existing profiles are never passed to the test.
+
+For the Chromium integration test run fixture.py from a scratch folder containing the generated sample.mp4, stream.m3u8 and part0.ts through part2.ts from check.ps1. Run node chromium-check.cjs with Playwright and a Chromium test build available. Run node bridge-check.cjs PATH_TO_EXE PATH_TO_SAMPLE_MP4 to exercise the length-prefixed native host and confirm that the app records the file. No registry edits are required for these checks.
+
+src/playlists.rs handles per-list downloads, original list-folder hashes and selection recovery. The side-by-side beta reads the original state and lists folder on explicit import. The Windows channel also imports them at first launch when no Rust library exists. A saved list is matched by extractor and ID. Position-only requests require manual selection. A test fixture covers changes in order, missing items and previously delivered videos.
+
+## Differences from 0.8
+
+The browser extension can save direct media and finite HLS that the page may read, including credentialed CORS and byte ranges. Its isolated tab script uses normal browser fetch on request. Chromium testing grants loopback access to a disposable test copy to simulate the activeTab gesture. Production has no host permissions. The native messaging host accepts completed file paths and byte counts. It rejects unexpected fields and never receives browser sign-in credentials. A grant in the desktop app authorizes a retry through yt-dlp for a specific HTTPS origin. More than one site can be authorized until exit. The engine can access the chosen browser cookie store. The extension itself has no cookies permission.
+
+Playlists use a row per video with a common folder. Old partial files and browser sessions are not migrated. Uninstall targets the installed Rust library, managed tools and marked private profiles. Unmarked folders, profiles containing detected media and 0.8 data stay intact. See Setup.txt for details.
+
+The installed beta checks for releases on the rust channel, separate from the original win channel. Portable copies only update helpers. Publishing a matching release is a separate step.
+
+## Existing 0.8 installations
+
+Use release.ps1 with -Stable, -Config and a new -Destination to compile the stable-channel feature and create a signed TheGrabberApp package on the win channel. Add -Trial for an unsigned local test only. The switch builds from source and retains TheGrabber.exe as the entry point. Keep the beta and Windows staging directories separate. Publishing requires a separate release decision.
+
+Test with GRAB_RUST_DATA set to an empty scratch directory and a synthetic legacy-fixture/state.json under it. A scratch launch reads legacy state only there. The installed Windows build keeps Rust state in %LOCALAPPDATA%\TheGrabber\rust. It imports completed and failed jobs, pauses interrupted work, and preserves the old files. Browser grants require fresh consent.
+
+
+## Playlist and queue checks
+
+The desktop suite includes a 1,000-row queue test. For the playlist states set GRAB_RUST_DATA to a new scratch directory and run TheGrabber-Rust.exe --preview-test --panels. This exercises the selection and format callbacks and saves screenshots. Run --preview-test --wide in a separate scratch folder for the large window. The preview modes use synthetic rows.

@@ -1,0 +1,412 @@
+slint::slint! {
+#[edition = "1.19"]
+#[include_path = "src"]
+import { ScrollView, ListView, AboutSlint, ComboBox } from "std-widgets.slint";
+export struct Row { picture:image, has-picture:bool, jump:bool, playlist:bool, id:int, title:string, info:string, action:string, status:string, progress:float }
+import { Label, Muted, SymbolButton, Btn, Link, CountLabel, Field, Tick, ChoiceLine, ToolLink, Card, Hints, Setting, GroupTab } from "ui/controls.slint";
+import { SignInPanel } from "ui/sign-in.slint";
+export component App inherits Window{
+
+ in-out property<int> section;
+ in-out property<int> frequency:24;
+ in-out property<bool> restart-ready;
+ in-out property<bool> restarting;
+ in-out property<bool> installed;
+ in-out property<bool> updating;
+ in-out property<string> release-status;
+ in-out property<string> engine-state:"Reading version…";
+ in-out property<string> ff-state:"Reading version…";
+ in-out property<string> deno-state:"Reading version…";
+ in-out property<[string]> browsers;
+ in-out property<string> edit-setting;
+ function toggle-setting(which:string){root.edit-setting=root.edit-setting==which ? "" : which;}
+
+ in-out property<string> release:"0.9.0 RC 3";
+ title:"The Grabber   /   "+root.release;background:#0f0f0f;default-font-family:"Segoe UI";
+ preferred-width:880px;preferred-height:835px;min-width:680px;min-height:500px;
+ in-out property<string> link;
+ in-out property<string> choosing;
+ changed ready=>{if !root.ready {root.choosing="";}}
+ in-out property<string> query;
+ property<bool> search-focused;
+ property<int> focus-request:0;
+ in-out property<string> msg;
+ in-out property<[string]> sizes:["Best","4320p","2160p","1440p","1080p","720p","480p","360p","240p","144p","Audio"];
+ in-out property<[string]> tracks;
+ in-out property<string> quality;
+ in-out property<string> format;
+ in-out property<string> dir;
+ in-out property<string> sound;
+ in-out property<string> rate;
+ in-out property<string> lang;
+ in-out property<string> names;
+ in-out property<string> bitrate;
+ in-out property<string> start;
+ in-out property<string> end;
+ in-out property<int> parallel;
+ in-out property<bool> subs;
+ in-out property<bool> sponsors;
+ in-out property<bool> settings;
+ in-out property<bool> extra;
+ in-out property<bool> busy;
+ in-out property<bool> access;
+ in-out property<bool> login-step;
+ in-out property<bool> login-options;
+ in-out property<string> destination;
+ changed access=>{if !root.access {root.login-step=false;root.login-options=false;}}
+ in-out property<bool> separate:true;
+ in-out property<string> connection;
+ in-out property<string> browser-name:"firefox";
+ in-out property<bool> new-only;
+ in-out property<bool> list;
+ in-out property<bool> ready;
+ in-out property<bool> can-undo;
+ in-out property<bool> search;
+ in-out property<image> cover;
+ in-out property<bool> has-cover;
+ in-out property<string> heading;
+ in-out property<string> subheading;
+ in-out property<string> follow-label;
+ in-out property<int> chosen;
+ in-out property<int> count;
+ in-out property<float> total;
+ in-out property<[Row]> jobs;
+ in-out property<[Row]> entries;
+ in-out property<[Row]> follows;
+ in-out property<[Row]> sites;
+ in-out property<[Row]> blocked;
+ in-out property<bool> connected;
+ callback act(string,int);
+ callback pick(string);
+ callback inspect();
+ callback changed();
+ callback filter();
+ callback drop-row(int,int);
+ in-out property<int> page-no:1;
+ in-out property<int> pages:1;
+ in-out property<int> matches;
+ in-out property<bool> checking-lists;
+ in-out property<int> previous;
+ in-out property<int> completed;
+ in-out property<int> grabbing;
+ in-out property<int> failed;
+ in-out property<bool> can-pause;
+ in-out property<bool> can-resume;
+ in-out property<string> queue-note;
+ property<bool> bulk:(matches>1 && (can-pause || can-resume)) || failed>0 || completed>0;
+ in-out property<string> kind:"All";
+ in-out property<string> transfer;
+ property<int> more-row:-1;
+ in-out property<int> drag-index:-1;
+ property<float> zoom:max(1,min(2.6,min(self.width / 1080px,self.height / 775px)));
+ property<bool> compact:access || ready || extra || busy || search || count>0 || link!="";
+ property<bool> dense:ready || access || (self.height < 680px && compact);
+ property<length> size:(dense ? 34px : compact ? 48px : 96px) * root.zoom;
+ animate size{duration:250ms;easing:ease-out;}
+ keys:=FocusScope{ x:0px; y:0px; width:root.width; height:root.height;
+ key-pressed(e)=>{
+ if root.settings && e.text!=Key.Escape{return reject;}
+ if e.modifiers.control && e.text=="," {root.act("settings",0);return accept;}
+ if e.text==Key.Escape && !root.settings && root.choosing!="" {root.choosing="";return accept;}
+ if e.text==Key.Escape && !root.settings && root.extra && !root.access {root.extra=false;return accept;}
+ if e.modifiers.control && e.text=="v" && !root.search-focused {root.act("paste-links",0);link-box.focus();return accept;}
+ if e.modifiers.control && e.text=="z" && root.can-undo && !root.search-focused && !(link-box.focused && root.link!="") { root.act("undo",0);return accept;}
+ if e.modifiers.control && e.text=="f" {root.search=true;root.focus-request+=1;return accept;}
+ if e.text==Key.Escape{if root.settings{root.act("settings",0);}else if root.search-focused {
+ if root.query!="" {root.query="";root.page-no=1;root.filter();}else{root.search=false;link-box.focus();}
+ }else if root.access{root.access=false;}else{root.act("clear",0);link-box.focus();}return accept;}
+ return reject;
+ }
+ FocusScope{enabled:!root.settings;width:root.width;height:root.height;
+ ScrollView{width:root.width;height:root.height;horizontal-scrollbar-policy:always-off;
+ VerticalLayout{min-height:root.height;
+ padding-left:max((18px * root.zoom),(parent.width - 710px * root.zoom)/2);padding-right:max((18px * root.zoom),(parent.width - 710px * root.zoom)/2);
+ padding-top:10px * root.zoom;padding-bottom:12px * root.zoom;spacing:(root.dense ? 6px : 10px) * root.zoom;
+ HorizontalLayout{height:(32px * root.zoom);spacing:(8px * root.zoom);
+ if root.can-undo:Link{factor:root.zoom;label:"Undo";click=>{root.act("undo",0);}}
+ Rectangle{horizontal-stretch:1;}
+ SymbolButton{factor:root.zoom;name:"Settings";glyph:"\u{e713}";click=>{root.act("settings",0);}}
+ }
+ Rectangle{
+ height:root.size * 1.48;
+ Label{y:(0px * root.zoom);x:(0px * root.zoom);width:parent.width;text:"T   H   E";font-size:root.size * 0.17;font-weight:300;height:root.size * 0.2;horizontal-alignment:center;}
+ HorizontalLayout{
+ y:root.size * 0.1;height:root.size * 1.1;alignment:center;spacing:(0px * root.zoom);
+ for letter[i] in ["G","R","A","B","B","E","R"]:Text{
+ text:letter;font-family:"Segoe UI Black";font-weight:900;font-size:root.size;color:[#ff9c48,#ff9048,#ff8549,#ff774c,#ff6d50,#ff6059,#ff545e][i];vertical-alignment:center;
+ }
+ }
+ Rectangle{width:root.size * 4.92;x:(parent.width - self.width)/2;y:root.size * 1.27;height:root.compact ? (3px * root.zoom) : (6px * root.zoom);border-radius:(3px * root.zoom);background:#2b2b2b;
+ Rectangle{x:(0px * root.zoom);height:parent.height;border-radius:(3px * root.zoom);width:parent.width * (root.total<0 ? 1 : root.total);background:@linear-gradient(90deg,#ff9c48,#ff545e);animate width{duration:250ms;}}
+ }
+ }
+ Rectangle{height:(50px * root.zoom);border-width:(1px * root.zoom);border-radius:(11px * root.zoom);border-color:link-box.focused ? #ff754f : #3b3b3b;background:#191919;
+ HorizontalLayout{padding-left:(2px * root.zoom);padding-right:(7px * root.zoom);spacing:(3px * root.zoom);
+ link-box:=Field{factor:root.zoom;init=>{self.focus();}border-width:(0px * root.zoom);background:transparent;height:(50px * root.zoom);value <=> root.link;hint:"Paste a link here";submit=>{if root.ready && !root.access && root.chosen>0 {root.act("download",0);}else if !root.ready && !root.busy {root.inspect();}}changed=>{root.changed();}}
+ if root.link!="":SymbolButton{factor:root.zoom;name:"Clear link";glyph:"\u{e711}";click=>{root.act("clear",0);}}
+ if !root.ready:SymbolButton{factor:root.zoom;name:root.busy ? "Stop reading" : root.link=="" ? "Paste link" : "Read link";glyph:root.busy ? "\u{e71a}" : root.link=="" ? "\u{e77f}" : "\u{e72a}";loud:true;click=>{root.inspect();}}
+ }}
+ if !root.settings && root.msg!="":HorizontalLayout{height:(36px * root.zoom);spacing:(8px * root.zoom);
+ Muted{font-size:13px * root.zoom;text:root.msg;horizontal-stretch:1;color:#ffb284;wrap:word-wrap;}
+ SymbolButton{factor:root.zoom;name:"Dismiss";glyph:"\u{e711}";click=>{root.msg="";}}
+ }
+ if root.access && !root.settings:SignInPanel{
+ factor:root.zoom;has-link:root.link!="";browser-name <=> root.browser-name;
+ separate <=> root.separate;browsers:root.browsers;
+ launched <=> root.login-step;advanced <=> root.login-options;
+ cancel=>{root.access=false;link-box.focus();}
+ action(which)=>{root.act(which,0);}
+ }
+ if !root.access && root.ready:Rectangle{
+ property<float> factor:root.zoom;
+ property<length> list-height:root.list ? min(root.height<650px ? 2 : 4,root.entries.length) * 35px * factor : 0px;
+ property<length> details-height:root.choosing=="quality" ? (root.sizes.length>7 ? 77px : 42px) * factor : root.choosing=="format" ? 42px * factor : root.extra ? (root.subs ? 98px : 54px) * factor : 0px;
+ height:158px * factor + list-height + details-height;
+ background:#171717;border-radius:12px * factor;
+ VerticalLayout{padding-left:14px * root.zoom;padding-right:14px * root.zoom;padding-top:8px * root.zoom;padding-bottom:8px * root.zoom;
+ HorizontalLayout{height:58px * root.zoom;spacing:8px * root.zoom;padding-left:6px * root.zoom;
+ if root.has-cover && !root.list:Image{width:88px * root.zoom;height:50px * root.zoom;source:root.cover;image-fit:ImageFit.cover;}
+ VerticalLayout{horizontal-stretch:1;alignment:center;
+ Label{text:root.heading;font-weight:650;font-size:18px * root.zoom;height:25px * root.zoom;}
+ Muted{text:root.list ? root.chosen+" of "+root.entries.length+" selected" : root.subheading;font-size:13px * root.zoom;height:20px * root.zoom;}}
+ if root.list:ToolLink{factor:root.zoom;label:root.chosen==root.entries.length ? "Deselect all" : "Select all";activate=>{root.act(root.chosen==root.entries.length ? "none" : "all",0);}}
+ if root.list:ToolLink{factor:root.zoom;label:"New only";selected:root.new-only;activate=>{root.act("new",0);}}
+ if root.list && root.follow-label!="":ToolLink{factor:root.zoom;icon:root.follow-label=="Follow" ? "\u{e710}" : "\u{e73e}";label:root.follow-label;selected:root.follow-label!="Follow";activate=>{root.act("follow",0);}}
+ if !root.list && root.previous>0:ToolLink{factor:root.zoom;label:"Show previous file";activate=>{root.act("previous",0);}}
+ }
+ if root.list:ListView{height:min(root.height<650px ? 2 : 4,root.entries.length) * 35px * root.zoom;
+ for e in root.entries:ChoiceLine{factor:root.zoom;label:e.title;detail:e.info;checked:e.status=="✓";activate=>{root.act("select",e.id);}}
+ }
+ Rectangle{height:8px * root.zoom;}
+ Rectangle{height:1px;background:#323232;}
+ if root.choosing=="quality":VerticalLayout{alignment:center;
+ for line in [0,1]:HorizontalLayout{height:line==0 || root.sizes.length>7 ? 35px * root.zoom : 0px;alignment:LayoutAlignment.start;spacing:6px * root.zoom;
+ for col in [0,1,2,3,4,5,6]:Rectangle{width:80px * root.zoom;
+ if line*7+col<root.sizes.length:Link{factor:root.zoom;width:80px * root.zoom;label:root.sizes[line*7+col];accent:root.sizes[line*7+col]==root.quality;click=>{root.pick(root.sizes[line*7+col]);root.choosing="";}}}
+ }}
+ if root.choosing=="format":HorizontalLayout{height:42px * root.zoom;padding-top:6px * root.zoom;alignment:LayoutAlignment.start;spacing:14px * root.zoom;
+ for f[i] in ["MP4","WebM","Original"]:Link{factor:root.zoom;label:root.quality=="Audio" ? (i==0 ? "MP3" : i==1 ? "M4A" : "Original") : f;accent:i==0 ? root.format=="MP4" || root.format=="MP3" : i==1 ? root.format=="WEBM" || root.format=="M4A" : root.format=="ORIG";click=>{root.act("set-format",i);root.choosing="";}}}
+ if root.choosing=="" && root.extra:HorizontalLayout{height:54px * root.zoom;spacing:8px * root.zoom;padding-top:8px * root.zoom;padding-bottom:8px * root.zoom;padding-left:6px * root.zoom;
+ Label{font-family:"Segoe MDL2 Assets";font-size:16px * root.zoom;text:"\u{e8c6}";width:21px * root.zoom;color:#afafaf;}
+ Field{factor:root.zoom;hint:"Start  0:00";value <=> root.start;}
+ Muted{text:"–";font-size:15px * root.zoom;}
+ Field{factor:root.zoom;hint:"End";value <=> root.end;}
+ Rectangle{width:10px * root.zoom;}
+ ChoiceLine{factor:root.zoom;width:111px * root.zoom;label:"Subtitles";checked:root.subs;activate=>{root.subs=!root.subs;}}
+ ChoiceLine{factor:root.zoom;width:155px * root.zoom;label:"Skip sponsors";checked:root.sponsors;activate=>{root.sponsors=!root.sponsors;}}
+ }
+ if root.choosing=="" && root.extra && root.subs:HorizontalLayout{height:44px * root.zoom;spacing:10px * root.zoom;padding-left:6px * root.zoom;
+ Muted{text:"Subtitle language";font-size:13px * root.zoom;}
+ Field{factor:root.zoom;width:108px * root.zoom;value <=> root.lang;hint:"en";}Rectangle{horizontal-stretch:1;}
+ if root.tracks.length>0:ComboBox{model:root.tracks;current-value:root.lang;selected(value)=>{root.lang=value;}}}
+ HorizontalLayout{height:49px * root.zoom;spacing:6px * root.zoom;padding-top:9px * root.zoom;
+ ToolLink{factor:root.zoom;label:root.quality;more:true;selected:root.choosing=="quality";activate=>{root.choosing=root.choosing=="quality" ? "" : "quality";}}
+ ToolLink{factor:root.zoom;label:root.format=="ORIG" ? "Original" : root.format=="WEBM" ? "WebM" : root.format;more:true;selected:root.choosing=="format";activate=>{root.choosing=root.choosing=="format" ? "" : "format";}}
+ Rectangle{width:11px * root.zoom;Rectangle{x:5px * root.zoom;y:10px * root.zoom;height:20px * root.zoom;width:1px;background:#3a3a3a;}}
+ ToolLink{factor:root.zoom;icon:"folder";label:"Save to…";activate=>{root.act("folder",root.quality=="Audio" ? 1 : 0);}}
+ ToolLink{factor:root.zoom;icon:"\u{e9e9}";label:"Options";selected:root.extra || root.subs || root.sponsors || root.start!="" || root.end!="";activate=>{root.extra=root.choosing!="" || !root.extra;root.choosing="";}}
+ Rectangle{horizontal-stretch:1;}
+ if root.chosen>0:Btn{factor:root.zoom;height:40px * root.zoom;label:root.list ? "Download "+root.chosen : "Download";hot:true;click=>{root.act("download",0);}}
+ if root.chosen==0:Muted{font-size:13px * root.zoom;text:"Select a video";}
+ }
+ HorizontalLayout{padding-left:8px * root.zoom;height:26px * root.zoom;spacing:10px * root.zoom;
+ Muted{text:"Saving to";font-size:12px * root.zoom;}
+ Muted{text:root.destination;font-size:12px * root.zoom;horizontal-stretch:1;color:#cecece;}
+ }
+ }}
+ if root.count>0 && root.dense:HorizontalLayout{height:32px * root.zoom;spacing:9px * root.zoom;
+ Label{font-size:14px * root.zoom;font-weight:650;text:"Downloads   "+root.matches;}
+ Muted{horizontal-stretch:1;font-size:13px * root.zoom;text:root.transfer!="" ? root.transfer : root.queue-note;}
+ if root.count>3 && !root.search:SymbolButton{factor:root.zoom;name:"Search downloads";glyph:"\u{e721}";click=>{root.search=true;root.focus-request+=1;}}
+ if root.matches>1 && root.can-pause:SymbolButton{factor:root.zoom;name:"Pause all";glyph:"pause";click=>{root.act("pause",0);}}
+ if root.matches>1 && root.can-resume:SymbolButton{factor:root.zoom;name:"Resume all";glyph:"play";click=>{root.act("resume",0);}}
+ if root.failed>1:SymbolButton{factor:root.zoom;name:"Retry failed";glyph:"\u{e72c}";click=>{root.act("retry",0);}}
+ if root.completed+root.failed>0:SymbolButton{factor:root.zoom;name:"Clear finished and failed downloads";glyph:"sweep";click=>{root.act("clean",0);}}
+ }
+ if root.count>0 && !root.dense:VerticalLayout{spacing:(3px * root.zoom);
+ HorizontalLayout{alignment:center;height:(38px * root.zoom);spacing:(9px * root.zoom);
+ if root.completed==0 && root.grabbing==0:CountLabel{factor:root.zoom;text:"DOWNLOADS";}
+ if root.completed>0:CountLabel{factor:root.zoom;text:root.completed;color:#ff8157;}
+ if root.completed>0:CountLabel{factor:root.zoom;text:"GRABBED";}
+ if root.completed>0 && root.grabbing>0:CountLabel{factor:root.zoom;text:"·";color:#afafaf;}
+ if root.grabbing>0:CountLabel{factor:root.zoom;text:root.grabbing;color:#ff8157;}
+ if root.grabbing>0:CountLabel{factor:root.zoom;text:"GRABBING";}
+ }
+ if root.bulk:HorizontalLayout{alignment:center;height:(30px * root.zoom);spacing:(8px * root.zoom);
+ if root.matches>1 && root.can-pause:Link{factor:root.zoom;label:"Pause all";click=>{root.act("pause",0);}}
+ if root.matches>1 && root.can-resume:Link{factor:root.zoom;label:"Resume all";click=>{root.act("resume",0);}}
+ if root.failed>1:Link{factor:root.zoom;label:"Try all again";click=>{root.act("retry",0);}}
+ if root.completed+root.failed>0:SymbolButton{factor:root.zoom;name:"Clear finished and failed downloads";glyph:"sweep";click=>{root.act("clean",0);}}
+ }
+ if root.transfer!="":Label{height:(23px * root.zoom);text:root.transfer;color:#ff845a;font-size:(16px * root.zoom);font-weight:700;horizontal-alignment:center;}
+ if root.queue-note!="":Muted{font-size:13px * root.zoom;height:(21px * root.zoom);text:root.queue-note;horizontal-alignment:center;}
+ }
+ if root.pages>1:HorizontalLayout{height:(36px * root.zoom);alignment:center;spacing:(8px * root.zoom);
+ if root.pages>1:SymbolButton{factor:root.zoom;name:"Previous page";glyph:"\u{e76b}";click=>{root.page-no=max(1,root.page-no - 1);root.filter();}}
+ if root.pages>1:Label{text:"Page "+root.page-no+" of "+root.pages;}
+ if root.pages>1:SymbolButton{factor:root.zoom;name:"Next page";glyph:"\u{e76c}";click=>{root.page-no=min(root.pages,root.page-no + 1);root.filter();}}}
+ if (root.search || (root.count>3 && !root.dense) || root.query!="" || root.kind!="All"):HorizontalLayout{height:(38px * root.zoom);spacing:(10px * root.zoom);
+ Field{factor:root.zoom;property<int> request:root.focus-request;changed request=>{self.focus();}init=>{if root.search{self.focus();}}changed focused=>{root.search-focused=self.focused;}hint:"Search downloads";value <=> root.query;changed=>{root.page-no=1;root.filter();}}
+ if root.kind!="All" || root.query!="":Muted{font-size:13px * root.zoom;text:root.matches+" of "+root.count;}
+ ComboBox{width:(148px * root.zoom);model:["All statuses","Active","Waiting","Paused","Done","Failed"];current-value:root.kind=="All" ? "All statuses" : root.kind;selected(mode)=>{root.kind=mode=="All statuses" ? "All" : mode;root.page-no=1;root.filter();}}
+ }
+ if root.count>0 && root.jobs.length==0:Muted{font-size:13px * root.zoom;text:"No matching downloads";height:(32px * root.zoom);}
+ if root.count==0 && root.ready:Rectangle{vertical-stretch:1;}
+ if root.count==0 && !root.ready:Rectangle{vertical-stretch:1;
+ VerticalLayout{alignment:center;spacing:(7px * root.zoom);
+ Label{text:"Your downloads will appear here";horizontal-alignment:center;font-weight:600;font-size:(17px * root.zoom);}
+ Muted{font-size:13px * root.zoom;text:"Paste a video, a playlist, or several links at once.";horizontal-alignment:center;}
+ }}
+ if root.count>0:ListView{min-height:88px * root.zoom;vertical-stretch:1;
+ for job[index] in root.jobs:Rectangle{
+ property<bool> expanded:root.more-row==job.id;
+
+
+ height:74px * root.zoom + (expanded ? (39px * root.zoom) : (0px * root.zoom));
+ background:root.drag-index==index ? #392a24 : #171717;
+ Rectangle{x:(0px * root.zoom);y:(0px * root.zoom);width:parent.width;height:(1px * root.zoom);background:#303030;}
+ TouchArea{pointer-event(e)=>{if e.kind==PointerEventKind.down && e.button==PointerEventButton.right{root.more-row=root.more-row==job.id ? -1 : job.id;}}}
+ HorizontalLayout{x:(0px * root.zoom);y:(0px * root.zoom);width:parent.width;height:74px * root.zoom;padding-left:(16px * root.zoom);padding-right:(10px * root.zoom);spacing:(14px * root.zoom);
+ Rectangle{width:84px * root.zoom;Rectangle{x:(0px * root.zoom);y:(parent.height - self.height)/2;width:parent.width;height:47px * root.zoom;background:#232323;border-radius:(6px * root.zoom);clip:true;
+ if job.has-picture:Image{source:job.picture;image-fit:ImageFit.cover;}
+ if !job.has-picture:Label{font-family:"Segoe MDL2 Assets";text:job.status=="Failed" ? "\u{e7ba}" : job.status=="Done" || job.status=="Browser" ? "\u{e73e}" : job.status=="Running" ? "\u{e896}" : "\u{e714}";color:job.status=="Failed" ? #ffa174 : job.status=="Done" || job.status=="Browser" ? #76dcb0 : #909090;horizontal-alignment:center;font-size:(18px * root.zoom);}
+ if job.status=="Paused" || job.status=="Queued":Rectangle{x:(0px * root.zoom);y:(parent.height - self.height)/2;width:(23px * root.zoom);height:(35px * root.zoom);background:#171717cc;border-radius:(5px * root.zoom);
+ Label{text:"⠿";horizontal-alignment:center;font-size:(17px * root.zoom);}
+ TouchArea{mouse-cursor:move;
+ moved=>{if self.pressed{root.drag-index=max(0,min(root.jobs.length - 1,index+round((self.mouse-y - self.pressed-y)/(74px * root.zoom))));}}
+ pointer-event(e)=>{if e.kind==PointerEventKind.up && root.drag-index>=0{root.drop-row(job.id,root.jobs[root.drag-index].id);root.drag-index=-1;}if e.kind==PointerEventKind.cancel{root.drag-index=-1;}}
+ }}
+ }}
+ VerticalLayout{spacing:(3px * root.zoom);horizontal-stretch:1;alignment:center;
+ Label{font-size:15px * root.zoom;text:job.title;font-weight:600;}
+ Muted{font-size:13px * root.zoom;text:job.info;color:job.status=="Failed" ? #ffac73 : #afafaf;}
+ if job.status=="Running":Rectangle{height:(4px * root.zoom);background:#333;border-radius:(2px * root.zoom);
+ Rectangle{x:(0px * root.zoom);width:parent.width * job.progress;height:(4px * root.zoom);border-radius:(2px * root.zoom);background:@linear-gradient(90deg,#ff9c48,#ff545e);animate width{duration:200ms;}}}
+ }
+ HorizontalLayout{spacing:(2px * root.zoom);
+ if job.jump:SymbolButton{factor:root.zoom;name:"Start next";glyph:"\u{e74a}";click=>{root.act("next",job.id);}}
+ SymbolButton{factor:root.zoom;name:job.action=="Open" ? "Play" : job.action;loud:job.action!="Pause";
+ glyph:job.action=="Pause" ? "pause" : job.action=="Retry" ? "\u{e72c}" : job.action=="Sign in" ? "\u{e77b}" : job.action=="Review" ? "\u{e8fd}" : "play";
+ click=>{root.act(job.action=="Sign in" ? "signin-row" : "row",job.id);}}
+ if job.status=="Done" || job.status=="Browser":SymbolButton{factor:root.zoom;name:"Show in folder";glyph:"folder";click=>{root.act("show",job.id);}}
+ SymbolButton{factor:root.zoom;name:"More actions";glyph:"\u{e712}";click=>{root.more-row=root.more-row==job.id ? -1 : job.id;}}
+ SymbolButton{factor:root.zoom;name:job.status=="Running" || job.status=="Queued" ? "Cancel download" : "Remove from history";glyph:"\u{e711}";click=>{root.act("remove",job.id);}}
+ }
+ }
+ if expanded:HorizontalLayout{x:(0px * root.zoom);y:74px * root.zoom;width:parent.width;height:(32px * root.zoom);alignment:LayoutAlignment.end;padding-right:(12px * root.zoom);spacing:(2px * root.zoom);
+ if job.status!="Browser":Link{factor:root.zoom;label:"Copy link";click=>{root.act("copy",job.id);}}
+ if job.status!="Browser":Link{factor:root.zoom;label:"Open page";click=>{root.act("page",job.id);}}
+ if job.status!="Browser":Link{factor:root.zoom;label:"Read again";click=>{root.act("again",job.id);}}
+ if job.status=="Queued":Link{factor:root.zoom;label:"Start last";click=>{root.act("last",job.id);}}
+ if job.action=="Sign in":Link{factor:root.zoom;label:"Retry";click=>{root.act("row",job.id);}}
+ if job.status=="Failed":Link{factor:root.zoom;label:"Details";click=>{root.act("details",job.id);}}
+ if job.playlist && job.status=="Failed":Link{factor:root.zoom;label:"Retry list";click=>{root.act("list-retry",job.id);}}
+ if job.status=="Done" || job.status=="Browser":Link{factor:root.zoom;label:"Copy file";click=>{root.act("copy-file",job.id);}}
+ }
+ }
+ }
+ }
+ }
+ }
+ if root.settings:Rectangle{
+ init=>{keys.focus();Hints.detail="";self.revealed=true;}
+ property<bool> revealed:false;
+ opacity:revealed ? 1 : 0;animate opacity{duration:130ms;}
+ width:root.width;height:root.height;background:#000000a8;
+ TouchArea{clicked=>{root.act("settings",0);}}
+ sheet:=Rectangle{
+ width:min(600px,root.width - 40px);height:min(root.height - 60px,606px);
+ x:(parent.width - self.width)/2;y:(parent.height - self.height)/2;
+ border-radius:18px;background:#191919;border-width:1px;border-color:#383838;
+ drop-shadow-color:#00000080;drop-shadow-blur:26px;drop-shadow-offset-y:10px;
+ TouchArea{}
+ VerticalLayout{padding-left:22px;padding-right:22px;padding-top:17px;padding-bottom:12px;spacing:9px;
+ HorizontalLayout{height:36px;Label{text:"Settings";font-size:22px;font-weight:700;horizontal-stretch:1;}
+ SymbolButton{name:"Close settings";glyph:"\u{e711}";click=>{root.act("settings",0);}}}
+ HorizontalLayout{height:42px;
+ GroupTab{title:"Application";chosen:root.section==0;click=>{root.section=0;root.edit-setting="";Hints.detail="";}}
+GroupTab{title:"Downloads";chosen:root.section==1;click=>{root.section=1;root.edit-setting="";Hints.detail="";}}
+GroupTab{title:"Browser";chosen:root.section==2;click=>{root.section=2;root.edit-setting="";Hints.detail="";}}
+GroupTab{title:"Following";chosen:root.section==3;click=>{root.section=3;root.edit-setting="";Hints.detail="";}}
+ }
+ if root.section==0:ScrollView{
+ VerticalLayout{padding-right:5px;
+ Setting{icon:"\u{e896}";title:"The Grabber";value:root.release+(root.installed ? "" : "  ·  Portable");help:"Installed copies check daily. Portable copies only update the media tools.";
+ if !root.updating:Link{label:root.restart-ready ? "Restart now" : root.installed ? "Check for updates" : "Update tools";accent:true;click=>{root.act(root.restart-ready ? "restart" : "update",0);}}
+ if root.updating:Muted{text:"Checking…";}}
+ if root.release-status!="":Muted{height:31px;text:root.release-status;color:#ff996e;}
+ Muted{height:43px;wrap:word-wrap;text:root.installed ? "Updates install when you close the app. Your queue is saved." : "This portable copy can update its media tools. Install the app for automatic app updates.";}
+ Rectangle{height:14px;}
+ Setting{icon:"\u{e81c}";title:"History";value:"The Grabber 0.8";help:"Import restores prior preferences and adds history. The 0.8 files stay unchanged.";Link{label:"Import…";click=>{root.act("import",0);}}}
+ Setting{icon:"\u{e897}";title:"Help";value:"Setup and troubleshooting";Link{label:"Open guide";click=>{root.act("guide",0);}}}
+ Setting{icon:"\u{e90f}";title:"Advanced";value:"Media tools and versions";selectable:true;expanded:root.edit-setting=="advanced";choose=>{root.toggle-setting("advanced");}}
+ if root.edit-setting=="advanced":VerticalLayout{
+ Setting{icon:"\u{e945}";title:"yt-dlp";value:root.engine-state;help:"Reads video pages and downloads media. Update installs a managed copy.";
+ if !root.updating:Link{label:"Update";accent:true;click=>{root.act("engine-update",0);}}}
+ Setting{icon:"\u{e90f}";title:"FFmpeg";value:root.ff-state;help:"Combines video and audio, converts formats and cuts clips.";}
+ Setting{icon:"\u{e756}";title:"Deno";value:root.deno-state;help:"Runs the scripts yt-dlp uses to read YouTube pages.";}
+ }
+ HorizontalLayout{height:44px;Muted{text:"The Grabber for Windows";horizontal-stretch:1;}Link{label:root.edit-setting=="about" ? "Hide credits" : "About";click=>{root.toggle-setting("about");}}}
+ if root.edit-setting=="about":HorizontalLayout{height:85px;alignment:center;AboutSlint{}}
+ Rectangle{vertical-stretch:1;}
+ }}
+ if root.section==1:ScrollView{
+ VerticalLayout{padding-right:5px;
+ Setting{icon:"\u{e700}";title:"Downloads";value:root.parallel==1 ? "One at a time" : root.parallel+" at a time";selectable:true;expanded:root.edit-setting=="parallel";choose=>{root.toggle-setting("parallel");}help:"Set how many downloads can run together.";}
+ if root.edit-setting=="parallel":HorizontalLayout{height:40px;alignment:center;spacing:10px;
+ for n in [1,2,3,4,5,6,7,8]:Link{label:n;accent:n==root.parallel;click=>{root.parallel=n;root.edit-setting="";}}}
+ Setting{icon:"\u{ec4a}";title:"Speed limit";value:root.rate=="" ? "No limit" : root.rate+"/s per download";selectable:true;expanded:root.edit-setting=="rate";choose=>{root.toggle-setting("rate");}help:"Applies to new downloads. Enter 5M or 800K for a custom limit.";}
+ if root.edit-setting=="rate":HorizontalLayout{height:46px;spacing:4px;
+ for rate in ["","1M","2M","5M","10M","25M"]:Link{label:rate=="" ? "No limit" : rate;accent:rate==root.rate;click=>{root.rate=rate;root.edit-setting="";}}
+ Field{hint:"Custom";value <=> root.rate;}}
+ Setting{icon:"\u{e714}";title:"Video folder";value:root.dir;Link{label:"Open";click=>{root.act("open-video",0);}}Link{label:"Browse";click=>{root.act("folder",0);}}}
+ Setting{icon:"\u{e8d6}";title:"Audio folder";value:root.sound=="" ? "Same as videos" : root.sound;help:root.sound=="" ? root.dir : root.sound;if root.sound!="":Link{label:"Reset";click=>{root.sound="";}}Link{label:"Open";click=>{root.act("open-audio",0);}}Link{label:"Browse";click=>{root.act("folder",1);}}}
+ Setting{icon:"\u{e8ac}";title:"File names";value:root.names=="channel" ? "Channel - Title" : root.names=="date" ? "Date - Title" : "Title";selectable:true;expanded:root.edit-setting=="names";choose=>{root.toggle-setting("names");}help:"The video ID and quality help distinguish different downloads.";}
+ if root.edit-setting=="names":HorizontalLayout{height:36px;alignment:center;spacing:12px;for x in ["title","channel","date"]:Link{label:x=="title" ? "Title" : x=="channel" ? "Channel - Title" : "Date - Title";accent:root.names==x;click=>{root.names=x;root.edit-setting="";}}}
+ Muted{height:27px;text:"Example    "+(root.names=="channel" ? "Northline - " : root.names=="date" ? "2026-11-28 - " : "")+"The coast [abc123] [1080p].mp4";}
+ Setting{icon:"\u{e767}";title:"MP3 bitrate";value:root.bitrate=="0" ? "Automatic" : root.bitrate;selectable:true;expanded:root.edit-setting=="bitrate";choose=>{root.toggle-setting("bitrate");}}
+ if root.edit-setting=="bitrate":HorizontalLayout{height:38px;alignment:center;spacing:14px;for x in ["0","320K","192K","128K"]:Link{label:x=="0" ? "Auto" : x;accent:root.bitrate==x;click=>{root.bitrate=x;root.edit-setting="";}}}
+ Setting{icon:"\u{e7f0}";title:"Subtitles";value:root.subs ? (root.lang=="en" ? "English" : root.lang) : "Off";selectable:true;expanded:root.edit-setting=="subs";choose=>{root.toggle-setting("subs");}}
+ if root.edit-setting=="subs":HorizontalLayout{height:42px;spacing:8px;Link{label:root.subs ? "Turn off" : "Turn on";click=>{root.subs=!root.subs;}}Field{value <=> root.lang;hint:"Language code, e.g. en";}}
+ Setting{icon:"\u{e8cc}";title:"Sponsors";value:root.sponsors ? "Skip sponsor segments" : "Keep sponsor segments";Link{label:root.sponsors ? "Keep" : "Skip";click=>{root.sponsors=!root.sponsors;}}}
+ Rectangle{vertical-stretch:1;}
+ }}
+ if root.section==2:ScrollView{
+ VerticalLayout{padding-right:5px;
+ Setting{icon:"\u{e77b}";title:"Sign in with";value:root.browsers.length==0 ? "No browser detected" : root.browser-name=="firefox" ? "Firefox" : root.browser-name=="edge" ? "Edge" : root.browser-name=="chrome" ? "Chrome" : "Brave";selectable:true;expanded:root.edit-setting=="browser";choose=>{root.toggle-setting("browser");}}
+ if root.edit-setting=="browser":HorizontalLayout{height:40px;alignment:center;spacing:8px;
+ for b in root.browsers:Link{label:b=="firefox" ? "Firefox" : b=="edge" ? "Edge" : b=="chrome" ? "Chrome" : "Brave";accent:b==root.browser-name;click=>{root.browser-name=b;root.edit-setting="";}}
+ if root.browsers.length==0:Muted{text:"No supported browsers found.";}}
+ Setting{icon:"\u{e8a7}";title:"Profile";value:root.separate ? "Separate profile" : "Regular profile";Link{label:root.separate ? "Use regular" : "Use separate";click=>{root.separate=!root.separate;}}}
+ Setting{icon:"\u{e774}";title:"Access";value:root.connection;Link{label:"Sign in";accent:true;click=>{root.act("settings",0);if !root.settings{root.access=true;}}}}
+ for item in root.sites:HorizontalLayout{height:36px;Muted{text:item.title;horizontal-stretch:1;}Link{label:"Stay signed out";click=>{root.act("block-site",item.id);}}Link{label:"Disconnect";click=>{root.act("disconnect-one",item.id);}}}
+ if root.connected:Link{label:"Disconnect all";click=>{root.act("disconnect",0);}}
+ if root.blocked.length>0:Muted{height:25px;text:"Always signed out";}
+ for item in root.blocked:HorizontalLayout{height:34px;Muted{text:item.title;horizontal-stretch:1;overflow:elide;}Link{label:"Allow";click=>{root.act("allow-site",item.id);}}}
+ Muted{height:48px;wrap:word-wrap;text:"Access ends when you close The Grabber. Separate profiles stay on disk until you forget them.";}
+ Setting{icon:"\u{e71b}";title:"Extension";value:"Chrome, Edge or Brave";Link{label:root.edit-setting=="guide" ? "Hide steps" : "Setup";click=>{root.toggle-setting("guide");}}}
+ if root.edit-setting=="guide":VerticalLayout{height:129px;
+ HorizontalLayout{height:35px;Muted{text:"1. Register this app and open the extension folder.";horizontal-stretch:1;}Link{accent:true;label:"Set up";click=>{root.act("extension",0);}}}
+ HorizontalLayout{height:46px;Muted{wrap:word-wrap;text:"2. In your browser’s Extensions page, enable Developer mode and choose Load unpacked. Select that folder.";horizontal-stretch:1;}Link{label:"Copy path";click=>{root.act("copy-extension",0);}}}
+ Muted{height:48px;wrap:word-wrap;text:"3. Open The Grabber extension and select Check connection. If already installed, reload the extension first.";}
+ }
+ Setting{icon:"\u{e734}";title:"Bookmark";value:"Send a page to The Grabber";Link{label:"Set it up";click=>{root.act("bookmark",0);}}}
+ Rectangle{vertical-stretch:1;}
+ }}
+ if root.section==3:ScrollView{
+ VerticalLayout{padding-right:5px;
+ Setting{icon:"\u{e823}";title:"Check every";value:root.frequency==24 ? "Day" : root.frequency==1 ? "Hour" : root.frequency+" hours";selectable:true;expanded:root.edit-setting=="frequency";choose=>{root.toggle-setting("frequency");}help:"Checks run while the app is open. Failed checks retry after an hour.";}
+ if root.edit-setting=="frequency":HorizontalLayout{height:38px;alignment:center;spacing:14px;for n in [1,6,12,24]:Link{label:n==24 ? "Daily" : n==1 ? "Hourly" : n+" hours";accent:n==root.frequency;click=>{root.frequency=n;root.edit-setting="";}}}
+ Setting{icon:"\u{e728}";title:"Following";value:root.follows.length==0 ? "No playlists" : root.follows.length==1 ? "1 playlist" : root.follows.length+" playlists";if root.follows.length>0:Link{label:root.checking-lists ? "Stop checking" : "Check all";click=>{root.act(root.checking-lists ? "cancel-checks" : "check-all",0);}}}
+ if root.follows.length==0:Muted{text:"Read a playlist and choose Follow. New videos download automatically while the app is open.";height:65px;wrap:word-wrap;}
+ for item in root.follows:HorizontalLayout{height:56px;VerticalLayout{horizontal-stretch:1;Label{text:item.title;}Muted{text:item.info;}}if !root.checking-lists:Link{label:"Folder";click=>{root.act("follow-folder",item.id);}}if !root.checking-lists:Link{label:"Check";click=>{root.act("check",item.id);}}Link{label:"Unfollow";click=>{root.act("unfollow",item.id);}}}
+ Rectangle{vertical-stretch:1;}
+ }}
+ HorizontalLayout{height:55px;spacing:7px;Muted{wrap:word-wrap;horizontal-stretch:1;color:root.msg!="" ? #ffad81 : #afafaf;text:root.msg!="" ? root.msg : Hints.detail!="" ? Hints.detail : root.section==0 && root.edit-setting=="advanced" ? "Managed copies update automatically. External copies stay in place." : root.section==0 ? "Choose Advanced to check individual media tools." : root.section==1 ? "Hover over a folder to see its full path. Changes are saved when you close Settings." : root.section==2 ? "Selecting a browser does not authorize access to any site." : "Unfollowing keeps the videos already downloaded.";}
+ if root.msg!="":SymbolButton{name:"Dismiss";glyph:"\u{e711}";click=>{root.msg="";}}}
+ }
+ }
+ }
+ }
+}
+}

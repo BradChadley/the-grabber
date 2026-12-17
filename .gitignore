@@ -3,3 +3,9 @@ local.ps1
 out/
 src/bin/
 src/obj/
+target/
+**/local.ps1
+legacy/0.8/out/
+legacy/0.8/work/
+legacy/0.8/src/bin/
+legacy/0.8/src/obj/

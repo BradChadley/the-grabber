@@ -1,0 +1,45 @@
+import {Card, Label, Muted, Btn, Link, SymbolButton} from "controls.slint";
+
+export component SignInPanel inherits Card {
+    in property<float> factor:1;
+    in property<bool> has-link;
+    in property<[string]> browsers;
+    in-out property<string> browser-name;
+    in-out property<bool> separate;
+    in-out property<bool> launched;
+    in-out property<bool> advanced;
+    callback cancel();
+    callback action(string);
+    property<string> browser:browser-name=="firefox" ? "Firefox" : browser-name=="edge" ? "Edge" : browser-name=="brave" ? "Brave" : "Chrome";
+    height:(advanced ? 235px : 137px) * factor;
+    VerticalLayout {
+        padding:14px * root.factor;spacing:6px * root.factor;
+        HorizontalLayout {height:31px * root.factor;
+            Label{font-size:17px * root.factor;font-weight:650;horizontal-stretch:1;
+                text:!root.has-link ? "Sign in to a site" : root.launched ? "Finish signing in" : root.browsers.length==0 ? "Choose a sign-in method" : "Sign in with "+root.browser;}
+            SymbolButton{factor:root.factor;name:"Close sign-in";glyph:"\u{e711}";click=>{root.cancel();}}
+        }
+        Muted{font-size:13px * root.factor;height:30px * root.factor;wrap:word-wrap;
+            text:!root.has-link ? "Paste the HTTPS link above to choose the site." : root.browsers.length==0 ? "No supported browser found. Install one or choose a site file." : root.launched ? "Close the browser window after signing in. Then connect to retry this link." : root.separate ? "Use a separate profile for this site. Access ends when you close The Grabber." : "Use your regular profile. Access ends when you close The Grabber.";}
+        if root.advanced:VerticalLayout {
+            HorizontalLayout{height:32px * root.factor;
+                for b in root.browsers:Link{factor:root.factor;label:b=="firefox" ? "Firefox" : b=="edge" ? "Edge" : b=="brave" ? "Brave" : "Chrome";accent:root.browser-name==b;click=>{root.browser-name=b;root.launched=false;}}
+                Rectangle{}
+                Link{factor:root.factor;label:root.separate ? "Use regular profile" : "Use separate profile";click=>{root.separate=!root.separate;root.launched=false;}}
+            }
+            HorizontalLayout{height:32px * root.factor;
+                if root.has-link:Link{factor:root.factor;label:"Use cookies file";click=>{root.action("file-session");}}
+                if root.has-link && root.separate:Link{factor:root.factor;label:"Forget profile";click=>{root.action("forget-separate");}}
+                Rectangle{}
+                if root.has-link:Link{factor:root.factor;label:"Stay signed out";click=>{root.action("block-current");}}
+            }
+            Muted{font-size:12px * root.factor;height:25px * root.factor;text:root.separate ? "Separate profiles stay on disk until you forget them." : "Only connect a browser profile you control.";}
+        }
+        HorizontalLayout{height:36px * root.factor;spacing:4px * root.factor;
+            Link{factor:root.factor;label:root.advanced ? "Hide options" : "Other options";click=>{root.advanced=!root.advanced;}}
+            Rectangle{horizontal-stretch:1;}
+            if root.has-link && root.browsers.length>0:Link{factor:root.factor;label:root.launched ? "Reopen browser" : "Already signed in";click=>{root.action(root.launched ? "signin" : "connect");}}
+            if root.has-link:Btn{factor:root.factor;label:root.browsers.length==0 ? "Choose file" : root.launched ? "Connect & retry" : "Open "+root.browser;hot:true;click=>{root.action(root.browsers.length==0 ? "file-session" : root.launched ? "connect" : "signin");}}
+        }
+    }
+}
