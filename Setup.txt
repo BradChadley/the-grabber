@@ -1,4 +1,4 @@
-THE GRABBER    /    Rust 0.9.1 Preview
+THE GRABBER    /    Rust 0.9.2 Preview
 Windows x64
 
 Extract the entire portable ZIP before starting. Keep the included Microsoft

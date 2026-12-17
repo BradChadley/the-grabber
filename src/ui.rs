@@ -25,7 +25,7 @@ export component App inherits Window{
  in-out property<string> edit-setting;
  function toggle-setting(which:string){root.edit-setting=root.edit-setting==which ? "" : which;}
 
- in-out property<string> release:"0.9.1 Preview";
+ in-out property<string> release:"0.9.2 Preview";
  title:"The Grabber";background:#0f0f0f;default-font-family:"Segoe UI";
  preferred-width:880px;preferred-height:835px;min-width:680px;min-height:500px;
  in-out property<string> link;
@@ -117,8 +117,11 @@ export component App inherits Window{
  property<float> input-scale:zoom + (1.52 * idle-scale - zoom) * landing;
  property<length> bar-height:50px * input-scale;
  property<bool> dense:ready || access || (self.height < 680px && compact);
- property<length> size:compact ? (dense ? 34px : 48px) * zoom : idle-size;
- animate size{duration:root.motion ? 300ms : 0ms;easing:ease-out;}
+ // Animate only state changes. Pixel sizes must follow the current viewport on every frame.
+ property<length> working-size:(dense ? 34px : 48px) * zoom;
+ property<length> size:working-size + (idle-size - working-size) * landing;
+ property<float> progress:total<0 ? 1 : min(1,total);
+ animate progress{duration:root.motion ? 250ms : 0ms;}
  keys:=FocusScope{ x:0px; y:0px; width:root.width; height:root.height;
  key-pressed(e)=>{
  if root.settings && e.text!=Key.Escape{return reject;}
@@ -149,8 +152,8 @@ export component App inherits Window{
  text:letter;font-family:"Segoe UI Black";font-weight:900;font-size:root.size;color:[#ff9c48,#ff9048,#ff8549,#ff774c,#ff6d50,#ff6059,#ff545e][i];vertical-alignment:center;
  }
  }
- Rectangle{width:root.size * 4.92;x:(parent.width - self.width)/2;y:root.size * 1.27;height:root.compact ? (3px * root.zoom) : (6px * root.idle-scale);border-radius:(3px * root.zoom);background:#2b2b2b;
- Rectangle{x:(0px * root.zoom);height:parent.height;border-radius:(3px * root.zoom);width:parent.width * (root.total<0 ? 1 : root.total);background:@linear-gradient(90deg,#ff9c48,#ff545e);animate width{duration:250ms;}}
+ Rectangle{width:root.size * 4.92;x:(parent.width - self.width)/2;y:root.size * 1.27;height:3px * root.zoom + (6px * root.idle-scale - 3px * root.zoom) * root.landing;border-radius:(3px * root.zoom);background:#2b2b2b;
+ Rectangle{x:(0px * root.zoom);height:parent.height;border-radius:(3px * root.zoom);width:parent.width * root.progress;background:@linear-gradient(90deg,#ff9c48,#ff545e);}
  }
  }
  }
@@ -290,7 +293,7 @@ export component App inherits Window{
  Label{font-size:15px * root.zoom;text:job.title;font-weight:600;}
  Muted{font-size:13px * root.zoom;text:job.info;color:job.status=="Failed" ? #ffac73 : #afafaf;}
  if job.status=="Running":Rectangle{height:(4px * root.zoom);background:#333;border-radius:(2px * root.zoom);
- Rectangle{x:(0px * root.zoom);width:parent.width * job.progress;height:(4px * root.zoom);border-radius:(2px * root.zoom);background:@linear-gradient(90deg,#ff9c48,#ff545e);animate width{duration:200ms;}}}
+ Rectangle{x:(0px * root.zoom);property<float> fraction:max(0,min(1,job.progress));width:parent.width * self.fraction;height:(4px * root.zoom);border-radius:(2px * root.zoom);background:@linear-gradient(90deg,#ff9c48,#ff545e);animate fraction{duration:root.motion ? 200ms : 0ms;}}}
  }
  HorizontalLayout{spacing:(2px * root.zoom);
  if job.jump:SymbolButton{factor:root.zoom;name:"Start next";glyph:"\u{e74a}";click=>{root.act("next",job.id);}}
